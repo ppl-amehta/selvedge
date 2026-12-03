@@ -10,7 +10,7 @@ const DEFAULT_ZIP_TEETH_SIZES = ['5.0', '6.0', '7.0', '8.0', '10.0', '12.0', '14
 const DEFAULT_APPAREL_GENRES = [
   'Polo', 'Tee', 'Hoodies and Pullovers', 'Jackets', 'Bottoms', 'Quarter zip',
   'Shirt', 'Shorts', 'Sweat Pants', 'Sweat shirt', 'Sweater', 'Sweatshirt',
-  'Tights', 'Vest', 'Dress', 'Skorts', 'Onsies', 'Caps', 'Traded apparel'
+  'Tights', 'Vest', 'Dress', 'Skorts', 'Onsies', 'Caps', 'Cardigan', 'Traded apparel'
 ];
 
 const DEFAULT_NON_APPAREL_GENRES = [

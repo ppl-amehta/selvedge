@@ -128,7 +128,7 @@ func (s *Service) GetAllMasters() (map[string]any, error) {
 	apparelGenres := []string{
 		"Polo", "Tee", "Hoodies and Pullovers", "Jackets", "Bottoms", "Quarter zip",
 		"Shirt", "Shorts", "Sweat Pants", "Sweat shirt", "Sweater", "Sweatshirt",
-		"Tights", "Vest", "Dress", "Skorts", "Onsies", "Caps", "Traded apparel",
+		"Tights", "Vest", "Dress", "Skorts", "Onsies", "Caps", "Cardigan", "Traded apparel",
 	}
 
 	nonApparelGenres := []string{

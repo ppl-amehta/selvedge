@@ -81,6 +81,7 @@
   let selectedGarmentSpecs = $state([]);
   let customGarmentSpecInput = $state('');
   let composition = $state('');
+  let fabricFeatures = $state('');
   let mrp = $state(1499.0);
 
   // Per-Gender / Non-Apparel Multi-Image, Pharma, Sizes and Color Variant states
@@ -527,7 +528,7 @@
 
   async function loadProductList() {
     try {
-      productList = await api.listMasterProducts(50, 0);
+      productList = await api.listMasterProducts(500, 0);
     } catch (e) {
       console.error('Failed to load product list:', e);
     }
@@ -1226,6 +1227,7 @@
       whyWeMadeThis = p.whyWeMadeThis || '';
       setGarmentSpecsFromString(p.garmentSpecifications || standardGarmentSpecsMap[prodGenre] || '');
       composition = p.composition || '';
+      fabricFeatures = p.fabricFeatures || p.meta?.fabric_features || '';
       mrp = p.mrp || 1499.0;
       selectedSampleToPull = p.sampleDevelopmentId || '';
       if (p.genders && p.genders.length > 0) {
@@ -1344,6 +1346,7 @@
         brandLabel: brandLabel,
         whyWeMadeThis: whyWeMadeThis,
         garmentSpecifications: normalizedSpecs,
+        fabricFeatures: fabricFeatures,
         composition: composition,
         mrp: Number(mrp) || 0.0,
         sampleDevelopmentId: selectedSampleToPull,
@@ -2499,6 +2502,20 @@
                 <span class="field-hint" style="font-size: 11px; color: var(--text-tertiary, #94a3b8); margin-top: 4px; display: block;">
                   Auto-inferred from fabric data ({prodMaterials.find(m => m.materialType === 'fabric')?.name || 'No fabric'}), editable via combobox.
                 </span>
+              </div>
+
+              <!-- Fabric Features (CSV Col M) -->
+              <div class="field-group">
+                <label for="fabricFeatures" style="font-weight: 700; color: #f8fafc;">
+                  Fabric Features
+                </label>
+                <textarea
+                  id="fabricFeatures"
+                  class="input"
+                  rows="3"
+                  bind:value={fabricFeatures}
+                  placeholder="• Breathable&#10;• Quick Dry&#10;• Mechanical Stretch"
+                ></textarea>
               </div>
 
               <!-- Line 54: MRP -->

@@ -167,9 +167,11 @@ type CreateProductPayload struct {
 	BrandLabel            string                `json:"brandLabel"`
 	WhyWeMadeThis         string                `json:"whyWeMadeThis"`
 	GarmentSpecifications string                `json:"garmentSpecifications"`
+	FabricFeatures        string                `json:"fabricFeatures,omitempty"`
 	Composition           string                `json:"composition"`
 	MRP                   float64               `json:"mrp"`
 	SampleDevelopmentID   string                `json:"sampleDevelopmentId"`
+	Meta                  map[string]any        `json:"meta,omitempty"`
 	Genders               []ProductGenderItem   `json:"genders"`
 	Materials             []ProductMaterialItem `json:"materials"`
 }
@@ -705,33 +707,99 @@ func (s *Service) UpdateSampleDevelopmentStatus(id string, status string, rework
 // METHODS: PRODUCT CREATION & SKU GENERATION
 // -------------------------------------------------------------
 
-// SuggestSKU generates ET_PO_LINEFL format:
-// First 2 chars of brand, 2 chars of genre, 6 chars of product name, sanitized and uppercase.
-// Resolves collisions against master_products.
+var brandSKUPrefixes = map[string]string{
+	"ETTU":             "ET",
+	"ET.TU":            "ET",
+	"CS CREW":          "CS",
+	"MAFATLAL":         "MF",
+	"AMERICAN ATHLETE": "AA",
+	"CITREON":          "CI",
+	"JEEP":             "JP",
+	"WATERDROP":        "WD",
+	"OMG":              "OM",
+	"TUC":              "TU",
+	"ILLA":             "IL",
+	"CHOCOTOPIA":       "CH",
+}
+
+var genreSKUPrefixes = map[string]string{
+	"POLO":                  "PO",
+	"TEE":                   "TE",
+	"HOODIE":                "HD",
+	"HOODIES AND PULLOVERS": "HD",
+	"PULLOVER":              "PL",
+	"JACKET":                "JK",
+	"JACKETS":               "JK",
+	"VEST":                  "VT",
+	"QUARTER ZIP":           "QZ",
+	"SHIRT":                 "SH",
+	"SHORTS":                "SR",
+	"SWEATSHIRT":            "SW",
+	"SWEAT SHIRT":           "SW",
+	"SWEAT PANTS":           "JG",
+	"JOGGER":                "JG",
+	"BOTTOMS":               "BT",
+	"CAPS":                  "CA",
+	"CAP":                   "CA",
+	"HEADGEAR":              "CA",
+	"DRESS":                 "DR",
+	"TIGHTS":                "TG",
+	"ONSIES":                "ON",
+	"ONESIE":                "ON",
+	"CARDIGAN":              "CD",
+	"SWEATER":               "SR",
+	"SKORTS":                "SK",
+	"BAGS":                  "BG",
+	"DRINKWEAR":             "DW",
+	"ELECTRONICS":           "EL",
+	"STATIONARY":            "ST",
+}
+
+var nonApparelGenreSet = map[string]bool{
+	"BAGS":        true,
+	"DRINKWEAR":   true,
+	"HEADGEAR":    true,
+	"ELECTRONICS": true,
+	"STATIONARY":  true,
+	"OTHERS":      true,
+}
+
+// SuggestSKU generates deterministic BB_GG_PPPPPP format:
+// 2-char Brand code, 2-char Genre code, 6-char Product code, uppercase,
+// resolving any collisions against master_products with -01, -02, ...
 func (s *Service) SuggestSKU(brandLabel, genre, productName string) string {
-	bClean := reAlphanumeric.ReplaceAllString(strings.ToUpper(strings.TrimSpace(brandLabel)), "")
-	gClean := reAlphanumeric.ReplaceAllString(strings.ToUpper(strings.TrimSpace(genre)), "")
+	bKey := strings.ToUpper(strings.TrimSpace(brandLabel))
+	bPrefix, ok := brandSKUPrefixes[bKey]
+	if !ok {
+		bClean := reAlphanumeric.ReplaceAllString(bKey, "")
+		if bClean == "" {
+			bPrefix = "FP"
+		} else if len(bClean) < 2 {
+			bPrefix = (bClean + "FP")[:2]
+		} else {
+			bPrefix = bClean[:2]
+		}
+	}
+
+	gKey := strings.ToUpper(strings.TrimSpace(genre))
+	gPrefix, ok := genreSKUPrefixes[gKey]
+	if !ok {
+		gClean := reAlphanumeric.ReplaceAllString(gKey, "")
+		if len(gClean) < 2 {
+			gPrefix = (gClean + "AP")[:2]
+		} else {
+			gPrefix = gClean[:2]
+		}
+	}
+
 	pClean := reAlphanumeric.ReplaceAllString(strings.ToUpper(strings.TrimSpace(productName)), "")
-
-	if len(bClean) < 2 {
-		bClean = (bClean + "FP")[:2]
-	} else {
-		bClean = bClean[:2]
-	}
-
-	if len(gClean) < 2 {
-		gClean = (gClean + "AP")[:2]
-	} else {
-		gClean = gClean[:2]
-	}
-
 	if len(pClean) < 6 {
 		pClean = (pClean + "XXXXXX")[:6]
 	} else {
 		pClean = pClean[:6]
 	}
 
-	baseSKU := fmt.Sprintf("%s_%s_%s", bClean, gClean, pClean)
+	baseSKU := fmt.Sprintf("%s_%s_%s", bPrefix, gPrefix, pClean)
 
 	// Check collisions in master_products
 	candidate := baseSKU
@@ -783,12 +851,24 @@ func (s *Service) CreateMasterProduct(payload CreateProductPayload) (map[string]
 	defer tx.Rollback()
 
 	// 1. Insert into master_products
+	prodMeta := make(map[string]any)
+	for k, v := range payload.Meta {
+		prodMeta[k] = v
+	}
+	if strings.TrimSpace(payload.FabricFeatures) != "" {
+		prodMeta["fabric_features"] = strings.TrimSpace(payload.FabricFeatures)
+	}
+	prodMetaBytes, _ := json.Marshal(prodMeta)
+	if len(prodMetaBytes) == 0 {
+		prodMetaBytes = []byte("{}")
+	}
+
 	prodQuery := `
 		INSERT INTO master_products (
 			id, product_name, genre, sku_code, brand_label, why_we_made_this,
 			garment_specifications, composition, mrp, sample_development_id,
 			meta_json, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			product_name = excluded.product_name,
 			genre = excluded.genre,
@@ -798,6 +878,7 @@ func (s *Service) CreateMasterProduct(payload CreateProductPayload) (map[string]
 			garment_specifications = excluded.garment_specifications,
 			composition = excluded.composition,
 			mrp = excluded.mrp,
+			meta_json = excluded.meta_json,
 			sample_development_id = excluded.sample_development_id,
 			updated_at = excluded.updated_at
 	`
@@ -805,7 +886,7 @@ func (s *Service) CreateMasterProduct(payload CreateProductPayload) (map[string]
 	if _, err := tx.Exec(prodQuery,
 		prodID, prodName, genre, sku, payload.BrandLabel, payload.WhyWeMadeThis,
 		payload.GarmentSpecifications, payload.Composition, payload.MRP, sampleDevID,
-		nowMs, nowMs,
+		string(prodMetaBytes), nowMs, nowMs,
 	); err != nil {
 		return nil, fmt.Errorf("failed to upsert master_products: %w", err)
 	}
@@ -896,7 +977,13 @@ func (s *Service) CreateMasterProduct(payload CreateProductPayload) (map[string]
 
 	// 4. Synchronize into master_items so it is immediately active in dropdowns!
 	masterItemID := "mi_prod_" + prodID
+	itemCategory := "Apparel"
+	if nonApparelGenreSet[strings.ToUpper(genre)] {
+		itemCategory = "Non Apparel"
+	}
 	metaObj := map[string]any{
+		"category":    itemCategory,
+		"subcategory": genre,
 		"genre":       genre,
 		"sku":         sku,
 		"mrp":         payload.MRP,
@@ -965,22 +1052,30 @@ func (s *Service) CreateMasterProduct(payload CreateProductPayload) (map[string]
 // GetMasterProduct queries product details with genders and materials
 func (s *Service) GetMasterProduct(idOrName string) (*MasterProductDetail, error) {
 	var p MasterProductDetail
+	var metaJSON string
 	query := `
 		SELECT
 			id, product_name, genre, coalesce(sku_code, ''), coalesce(brand_label, ''),
 			coalesce(why_we_made_this, ''), coalesce(garment_specifications, ''),
 			coalesce(composition, ''), mrp, coalesce(sample_development_id, ''),
-			created_at, updated_at
+			coalesce(meta_json, '{}'), created_at, updated_at
 		FROM master_products
 		WHERE id = ? OR product_name = ?
 	`
 	err := s.db.QueryRow(query, idOrName, idOrName).Scan(
 		&p.ID, &p.ProductName, &p.Genre, &p.SKUCode, &p.BrandLabel,
 		&p.WhyWeMadeThis, &p.GarmentSpecifications, &p.Composition, &p.MRP,
-		&p.SampleDevelopmentID, &p.CreatedAt, &p.UpdatedAt,
+		&p.SampleDevelopmentID, &metaJSON, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
+	}
+	p.Meta = make(map[string]any)
+	if metaJSON != "" {
+		_ = json.Unmarshal([]byte(metaJSON), &p.Meta)
+		if ff, ok := p.Meta["fabric_features"].(string); ok {
+			p.FabricFeatures = ff
+		}
 	}
 
 	// Genders
@@ -1039,16 +1134,16 @@ func (s *Service) GetMasterProduct(idOrName string) (*MasterProductDetail, error
 // ListMasterProducts queries list of created master products
 func (s *Service) ListMasterProducts(limit, offset int) ([]MasterProductDetail, error) {
 	if limit <= 0 {
-		limit = 50
+		limit = 500
 	}
 	query := `
 		SELECT
 			id, product_name, genre, coalesce(sku_code, ''), coalesce(brand_label, ''),
 			coalesce(why_we_made_this, ''), coalesce(garment_specifications, ''),
 			coalesce(composition, ''), mrp, coalesce(sample_development_id, ''),
-			created_at, updated_at
+			coalesce(meta_json, '{}'), created_at, updated_at
 		FROM master_products
-		ORDER BY created_at DESC
+		ORDER BY product_name ASC
 		LIMIT ? OFFSET ?
 	`
 	rows, err := s.db.Query(query, limit, offset)
@@ -1060,11 +1155,19 @@ func (s *Service) ListMasterProducts(limit, offset int) ([]MasterProductDetail, 
 	list := make([]MasterProductDetail, 0)
 	for rows.Next() {
 		var p MasterProductDetail
+		var metaJSON string
 		if err := rows.Scan(
 			&p.ID, &p.ProductName, &p.Genre, &p.SKUCode, &p.BrandLabel,
 			&p.WhyWeMadeThis, &p.GarmentSpecifications, &p.Composition, &p.MRP,
-			&p.SampleDevelopmentID, &p.CreatedAt, &p.UpdatedAt,
+			&p.SampleDevelopmentID, &metaJSON, &p.CreatedAt, &p.UpdatedAt,
 		); err == nil {
+			p.Meta = make(map[string]any)
+			if metaJSON != "" {
+				_ = json.Unmarshal([]byte(metaJSON), &p.Meta)
+				if ff, ok := p.Meta["fabric_features"].(string); ok {
+					p.FabricFeatures = ff
+				}
+			}
 			list = append(list, p)
 		}
 	}

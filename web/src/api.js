@@ -464,7 +464,7 @@ export const api = {
     return json.data;
   },
 
-  async listMasterProducts(limit = 50, offset = 0) {
+  async listMasterProducts(limit = 500, offset = 0) {
     const res = await fetch(`${API_BASE}/products?limit=${limit}&offset=${offset}`);
     const json = await res.json();
     return json.data || [];
