@@ -753,6 +753,7 @@ var genreSKUPrefixes = map[string]string{
 	"DRINKWEAR":             "DW",
 	"ELECTRONICS":           "EL",
 	"STATIONARY":            "ST",
+	"STATIONERY":            "ST",
 }
 
 var nonApparelGenreSet = map[string]bool{
@@ -761,6 +762,7 @@ var nonApparelGenreSet = map[string]bool{
 	"HEADGEAR":    true,
 	"ELECTRONICS": true,
 	"STATIONARY":  true,
+	"STATIONERY":  true,
 	"OTHERS":      true,
 }
 
@@ -850,17 +852,27 @@ func (s *Service) CreateMasterProduct(payload CreateProductPayload) (map[string]
 	}
 	defer tx.Rollback()
 
-	// 1. Insert into master_products
+	// 1. Insert into master_products (preserving existing meta_json keys on edit)
 	prodMeta := make(map[string]any)
+	var existingMetaStr string
+	if err := tx.QueryRow("SELECT coalesce(meta_json, '{}') FROM master_products WHERE id = ?", prodID).Scan(&existingMetaStr); err == nil && existingMetaStr != "" {
+		_ = json.Unmarshal([]byte(existingMetaStr), &prodMeta)
+		if prodMeta == nil {
+			prodMeta = make(map[string]any)
+		}
+	}
 	for k, v := range payload.Meta {
 		prodMeta[k] = v
 	}
-	if strings.TrimSpace(payload.FabricFeatures) != "" {
-		prodMeta["fabric_features"] = strings.TrimSpace(payload.FabricFeatures)
+	cleanFeatures := strings.TrimSpace(payload.FabricFeatures)
+	if cleanFeatures != "" {
+		prodMeta["fabric_features"] = cleanFeatures
+	} else {
+		delete(prodMeta, "fabric_features")
 	}
-	prodMetaBytes, _ := json.Marshal(prodMeta)
-	if len(prodMetaBytes) == 0 {
-		prodMetaBytes = []byte("{}")
+	prodMetaBytes, mErr := json.Marshal(prodMeta)
+	if mErr != nil {
+		return nil, fmt.Errorf("failed to marshal product meta: %w", mErr)
 	}
 
 	prodQuery := `
@@ -977,6 +989,14 @@ func (s *Service) CreateMasterProduct(payload CreateProductPayload) (map[string]
 
 	// 4. Synchronize into master_items so it is immediately active in dropdowns!
 	masterItemID := "mi_prod_" + prodID
+	var existingMIID string
+	if err := tx.QueryRow(`
+		SELECT id FROM master_items
+		WHERE category = 'product' AND (id = ? OR lower(display_name) = lower(?) OR code = ?)
+		LIMIT 1
+	`, masterItemID, prodName, sku).Scan(&existingMIID); err == nil && existingMIID != "" {
+		masterItemID = existingMIID
+	}
 	itemCategory := "Apparel"
 	if nonApparelGenreSet[strings.ToUpper(genre)] {
 		itemCategory = "Non Apparel"
@@ -1143,7 +1163,7 @@ func (s *Service) ListMasterProducts(limit, offset int) ([]MasterProductDetail, 
 			coalesce(composition, ''), mrp, coalesce(sample_development_id, ''),
 			coalesce(meta_json, '{}'), created_at, updated_at
 		FROM master_products
-		ORDER BY product_name ASC
+		ORDER BY product_name ASC, id ASC
 		LIMIT ? OFFSET ?
 	`
 	rows, err := s.db.Query(query, limit, offset)
