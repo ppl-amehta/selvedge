@@ -87,6 +87,7 @@ func (s *Service) GetAllMasters() (map[string]any, error) {
 		"packaging_size":    make([]MasterItem, 0),
 		"composition":       make([]MasterItem, 0),
 		"product_genre":     make([]MasterItem, 0),
+		"production_vendor": make([]MasterItem, 0),
 	}
 
 	rows, err := s.db.Query("SELECT id, category, code, display_name, coalesce(meta_json, '{}') FROM master_items ORDER BY display_name")
@@ -219,6 +220,8 @@ func (s *Service) GetAllMasters() (map[string]any, error) {
 		"product_genres":          cat("product_genre"),
 		"apparel_genres":          apparelGenres,
 		"non_apparel_genres":      nonApparelGenres,
+		"production_vendors":      cat("production_vendor"),
+		"order_types":             []string{"Bulk", "Ettu Stock", "FPCC stock"},
 		"orders":                  recentOrders,
 	}, nil
 }

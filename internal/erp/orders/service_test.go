@@ -34,6 +34,7 @@ func setupTestDB(t *testing.T) (*db.DB, *orders.Service, *graph.Store) {
 		"../../../migrations/010_sample_development_and_product_creation.sql",
 		"../../../migrations/011_enrich_gender_sizes_and_dropdown_relationships.sql",
 		"../../../migrations/013_enrich_attributes_and_schema.sql",
+		"../../../migrations/017_roles_alerts_planning_v2_and_dropdowns.sql",
 	}
 
 	for _, mFile := range migrationFiles {

@@ -178,6 +178,56 @@ func NewRouter(svc AppServices) http.Handler {
 			renderJSON(w, http.StatusOK, res)
 		})
 
+		r.Get("/alerts", func(w http.ResponseWriter, req *http.Request) {
+			email := req.Header.Get("X-User-Email")
+			if email == "" {
+				email = req.URL.Query().Get("email")
+			}
+			alerts, err := svc.Orders.ListPendingAlerts(email)
+			if err != nil {
+				renderError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": alerts})
+		})
+
+		r.Post("/alerts/{id}/ack", func(w http.ResponseWriter, req *http.Request) {
+			id := chi.URLParam(req, "id")
+			email := req.Header.Get("X-User-Email")
+			if email == "" {
+				var body struct {
+					Email string `json:"email"`
+				}
+				_ = json.NewDecoder(req.Body).Decode(&body)
+				email = body.Email
+			}
+			if err := svc.Orders.AcknowledgeAlert(id, email); err != nil {
+				renderError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true})
+		})
+
+		r.Put("/{orderNo}", func(w http.ResponseWriter, req *http.Request) {
+			orderNo := chi.URLParam(req, "orderNo")
+			email := req.Header.Get("X-User-Email")
+			var payload orders.CreateOrderPayload
+			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+				renderError(w, http.StatusBadRequest, "Invalid JSON payload")
+				return
+			}
+			res, err := svc.Orders.UpdateOrder(orderNo, email, payload)
+			if err != nil {
+				status := http.StatusBadRequest
+				if strings.Contains(err.Error(), "permission") {
+					status = http.StatusForbidden
+				}
+				renderError(w, status, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, res)
+		})
+
 		r.Get("/{orderNo}", func(w http.ResponseWriter, req *http.Request) {
 			orderNo := chi.URLParam(req, "orderNo")
 			ord, err := svc.Orders.GetOrder(orderNo)
@@ -185,16 +235,50 @@ func NewRouter(svc AppServices) http.Handler {
 				renderError(w, http.StatusNotFound, "Order not found: "+err.Error())
 				return
 			}
+			if email := req.Header.Get("X-User-Email"); email != "" {
+				if role, rErr := svc.Orders.GetRole(email); rErr == nil {
+					ord = orders.RedactOrderDetailForRole(ord, role)
+				}
+			}
 			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": ord})
 		})
 
 		r.Get("/", func(w http.ResponseWriter, req *http.Request) {
-			list, err := svc.Orders.ListOrders(50, 0)
+			list, err := svc.Orders.ListOrders(200, 0)
 			if err != nil {
 				renderError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
+			if email := req.Header.Get("X-User-Email"); email != "" {
+				if role, rErr := svc.Orders.GetRole(email); rErr == nil {
+					list = orders.RedactOrderSummaryForRole(list, role)
+				}
+			}
 			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": list})
+		})
+	})
+
+	// 3b. Roles & Rights Endpoints
+	r.Route("/api/roles", func(r chi.Router) {
+		r.Get("/", func(w http.ResponseWriter, req *http.Request) {
+			roles, err := svc.Orders.ListRoles()
+			if err != nil {
+				renderError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": roles})
+		})
+		r.Get("/me", func(w http.ResponseWriter, req *http.Request) {
+			email := req.Header.Get("X-User-Email")
+			if email == "" {
+				email = req.URL.Query().Get("email")
+			}
+			role, err := svc.Orders.GetRole(email)
+			if err != nil {
+				renderError(w, http.StatusNotFound, "Role not found")
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": role})
 		})
 	})
 
@@ -478,6 +562,66 @@ func NewRouter(svc AppServices) http.Handler {
 				return
 			}
 			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
+		})
+
+		// Simpler Production Planning (Arjav Notes - Planning.csv)
+		r.Get("/simple", func(w http.ResponseWriter, req *http.Request) {
+			list, err := svc.Planning.ListSimplePlans()
+			if err != nil {
+				renderError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": list})
+		})
+		r.Post("/simple", func(w http.ResponseWriter, req *http.Request) {
+			var p planning.SimplePlan
+			if err := json.NewDecoder(req.Body).Decode(&p); err != nil {
+				renderError(w, http.StatusBadRequest, "Invalid JSON payload")
+				return
+			}
+			res, err := svc.Planning.UpsertSimplePlan(p)
+			if err != nil {
+				renderError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
+		})
+		r.Delete("/simple/{id}", func(w http.ResponseWriter, req *http.Request) {
+			if err := svc.Planning.DeleteSimplePlan(chi.URLParam(req, "id")); err != nil {
+				renderError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true})
+		})
+
+		// Daily Plan Calendar Events (Arjav Notes - daily plan .csv)
+		r.Get("/daily", func(w http.ResponseWriter, req *http.Request) {
+			list, err := svc.Planning.ListDailyPlanEvents()
+			if err != nil {
+				renderError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": list})
+		})
+		r.Post("/daily", func(w http.ResponseWriter, req *http.Request) {
+			var ev planning.DailyPlanEvent
+			if err := json.NewDecoder(req.Body).Decode(&ev); err != nil {
+				renderError(w, http.StatusBadRequest, "Invalid JSON payload")
+				return
+			}
+			res, err := svc.Planning.AddDailyPlanEvent(ev)
+			if err != nil {
+				renderError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
+		})
+		r.Delete("/daily/{id}", func(w http.ResponseWriter, req *http.Request) {
+			if err := svc.Planning.DeleteDailyPlanEvent(chi.URLParam(req, "id")); err != nil {
+				renderError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true})
 		})
 	})
 

@@ -29,8 +29,12 @@
 
   function closeModal() {
     isOpen = false;
-    if (dialogEl && dialogEl.open) {
-      dialogEl.close();
+    try {
+      if (dialogEl && dialogEl.open) {
+        dialogEl.close();
+      }
+    } catch {
+      // ignore if already closed
     }
   }
 

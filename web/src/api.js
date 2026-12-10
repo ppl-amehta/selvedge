@@ -3,6 +3,26 @@ import { uploadMediaSmart } from './lib/mediaClient.js';
 
 const API_BASE = '/api';
 
+export function getActiveUserEmail() {
+  try {
+    return localStorage.getItem('selvedge-user-email') || 'rimpy@firstpromotional.com';
+  } catch {
+    return 'rimpy@firstpromotional.com';
+  }
+}
+
+export function setActiveUserEmail(email) {
+  try {
+    localStorage.setItem('selvedge-user-email', email);
+  } catch {
+    // ignore
+  }
+}
+
+function authHeaders(extra = {}) {
+  return { 'X-User-Email': getActiveUserEmail(), ...extra };
+}
+
 async function parseJsonSafe(res, fallbackMsg) {
   const ct = res.headers.get('content-type') || '';
   if (!ct.includes('application/json')) {
@@ -68,25 +88,109 @@ export const api = {
   async createOrder(payload) {
     const res = await fetch(`${API_BASE}/orders`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
     });
-    const json = await res.json();
-    if (!res.ok || json.success === false) {
-      throw new Error(json.error || 'Failed to create production order');
-    }
-    return json;
+    return parseJsonSafe(res, 'Failed to create production order');
+  },
+
+  async updateOrder(orderNo, payload) {
+    const res = await fetch(`${API_BASE}/orders/${encodeURIComponent(orderNo)}`, {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(res, 'Failed to update production order');
   },
 
   async getOrder(orderNo) {
-    const res = await fetch(`${API_BASE}/orders/${encodeURIComponent(orderNo)}`);
+    const res = await fetch(`${API_BASE}/orders/${encodeURIComponent(orderNo)}`, {
+      headers: authHeaders(),
+    });
     return res.json();
   },
 
   async listOrders() {
-    const res = await fetch(`${API_BASE}/orders`);
+    const res = await fetch(`${API_BASE}/orders`, { headers: authHeaders() });
     const json = await res.json();
     return json.data || [];
+  },
+
+  async getRoles() {
+    const res = await fetch(`${API_BASE}/roles`);
+    const json = await res.json();
+    return json.data || [];
+  },
+
+  async getMyRole(email = getActiveUserEmail()) {
+    const res = await fetch(`${API_BASE}/roles/me?email=${encodeURIComponent(email)}`, {
+      headers: authHeaders(),
+    });
+    const json = await res.json();
+    return json.data || null;
+  },
+
+  async getOrderAlerts(email = getActiveUserEmail()) {
+    const res = await fetch(`${API_BASE}/orders/alerts?email=${encodeURIComponent(email)}`, {
+      headers: authHeaders(),
+    });
+    const json = await res.json();
+    return json.data || [];
+  },
+
+  async acknowledgeOrderAlert(id, email = getActiveUserEmail()) {
+    const res = await fetch(`${API_BASE}/orders/alerts/${encodeURIComponent(id)}/ack`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ email }),
+    });
+    return parseJsonSafe(res, 'Failed to acknowledge alert');
+  },
+
+  async getSimplePlans() {
+    const res = await fetch(`${API_BASE}/planning/simple`, { headers: authHeaders() });
+    const json = await res.json();
+    return json.data || [];
+  },
+
+  async saveSimplePlan(plan) {
+    const res = await fetch(`${API_BASE}/planning/simple`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(plan),
+    });
+    return parseJsonSafe(res, 'Failed to save plan');
+  },
+
+  async deleteSimplePlan(id) {
+    const res = await fetch(`${API_BASE}/planning/simple/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    return parseJsonSafe(res, 'Failed to delete plan');
+  },
+
+  async getDailyPlan() {
+    const res = await fetch(`${API_BASE}/planning/daily`, { headers: authHeaders() });
+    const json = await res.json();
+    return json.data || [];
+  },
+
+  async addDailyPlanEvent(ev) {
+    const res = await fetch(`${API_BASE}/planning/daily`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(ev),
+    });
+    return parseJsonSafe(res, 'Failed to add daily plan event');
+  },
+
+  async deleteDailyPlanEvent(id) {
+    const res = await fetch(`${API_BASE}/planning/daily/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    return parseJsonSafe(res, 'Failed to delete daily plan event');
   },
 
   async getNextParentCode() {

@@ -66,8 +66,8 @@
 
   // 2. Parent Inward Lot Details
   let gateParentCode = $state('');
-  let gateInwardType = $state('Fabric');
-  let gateNoOfBundles = $state(4);
+  let gateInwardType = $state('');
+  let gateNoOfBundles = $state(1);
   let gateComment = $state('');
   let qrCopiesPerBundle = $state(3); // Default 3 QR copies per bundle
 
@@ -79,20 +79,20 @@
 
   // Conditional specs for single product inwards
   let gateVendorZipName = $state('');
-  let gateZipType = $state('Metal');
-  let gateZipTeethSize = $state('5.0');
+  let gateZipType = $state('');
+  let gateZipTeethSize = $state('');
   let gateTapeColor = $state('');
-  let gateTeethColor = $state('Antique silver');
-  let gateSlider = $state('DA8DR4');
-  let gateClosure = $state('open ended');
+  let gateTeethColor = $state('');
+  let gateSlider = $state('');
+  let gateClosure = $state('');
 
-  let gatePackagingType = $state('Polybag');
-  let gatePackagingVariant = $state('Ettu');
-  let gatePackagingSize = $state('12x16"');
+  let gatePackagingType = $state('');
+  let gatePackagingVariant = $state('');
+  let gatePackagingSize = $state('');
   let gateVendorPackagingName = $state('');
 
-  let gateTrimType = $state('Button');
-  let gateTrimSize = $state('18L');
+  let gateTrimType = $state('');
+  let gateTrimSize = $state('');
   let gateTrimRate = $state('');
   let gateVendorTrimName = $state('');
   let gateTrimCordEnd = $state('');
@@ -122,16 +122,16 @@
     return {
       id: 'fp_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       role: role,
-      fabricType: seq === 1 ? 'Single Jersey' : (seq === 2 ? 'Rib 1x1 / 2x2' : 'Single Jersey'),
-      fpccProduct: seq === 1 ? 'Single Jersey 180 GSM' : (seq === 2 ? '1x1 Collar Rib 220 GSM' : 'Cuff Rib'),
-      vendorProduct: seq === 1 ? 'Super Combed Cotton SJ' : (seq === 2 ? 'Collar Rib 1x1' : 'Cuff Rib'),
-      color: 'Navy Blue',
+      fabricType: '',
+      fpccProduct: '',
+      vendorProduct: '',
+      color: '',
       uom: 'Kgs',
-      dia: seq === 1 ? '60"' : '34"',
-      gsm: seq === 1 ? '180' : '220',
-      composition: '100% Super Combed Cotton',
-      rate: seq === 1 ? 350.0 : 380.0,
-      rollCount: seq === 1 ? 3 : 1
+      dia: '',
+      gsm: '',
+      composition: '',
+      rate: '',
+      rollCount: 1
     };
   }
 
@@ -174,7 +174,7 @@
   let floorLotDetail = $state(null);
   let floorInvoicedQty = $state('');
   let floorCountedQty = $state('');
-  let floorLocationBin = $state('A/R01/S01');
+  let floorLocationBin = $state('');
   let floorCountedBy = $state('Storekeeper Ramesh');
   let floorComments = $state('');
   let floorHoldOnShort = $state(true);

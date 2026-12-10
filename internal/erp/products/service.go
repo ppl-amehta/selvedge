@@ -169,6 +169,12 @@ type CreateProductPayload struct {
 	GarmentSpecifications string                `json:"garmentSpecifications"`
 	FabricFeatures        string                `json:"fabricFeatures,omitempty"`
 	Composition           string                `json:"composition"`
+	MeasurementChartNo    string                `json:"measurementChartNo,omitempty"`
+	FabricName            string                `json:"fabricName,omitempty"`
+	Fabric2               string                `json:"fabric2,omitempty"`
+	GSM                   string                `json:"gsm,omitempty"`
+	PharmaNo              string                `json:"pharmaNo,omitempty"`
+	Color                 string                `json:"color,omitempty"`
 	MRP                   float64               `json:"mrp"`
 	SampleDevelopmentID   string                `json:"sampleDevelopmentId"`
 	Meta                  map[string]any        `json:"meta,omitempty"`
@@ -1077,15 +1083,18 @@ func (s *Service) GetMasterProduct(idOrName string) (*MasterProductDetail, error
 		SELECT
 			id, product_name, genre, coalesce(sku_code, ''), coalesce(brand_label, ''),
 			coalesce(why_we_made_this, ''), coalesce(garment_specifications, ''),
-			coalesce(composition, ''), mrp, coalesce(sample_development_id, ''),
+			coalesce(composition, ''), coalesce(measurement_chart_no, ''), coalesce(fabric_name, ''),
+			coalesce(fabric_2, ''), coalesce(gsm, ''), coalesce(pharma_no, ''), coalesce(color, ''),
+			mrp, coalesce(sample_development_id, ''),
 			coalesce(meta_json, '{}'), created_at, updated_at
 		FROM master_products
 		WHERE id = ? OR product_name = ?
 	`
 	err := s.db.QueryRow(query, idOrName, idOrName).Scan(
 		&p.ID, &p.ProductName, &p.Genre, &p.SKUCode, &p.BrandLabel,
-		&p.WhyWeMadeThis, &p.GarmentSpecifications, &p.Composition, &p.MRP,
-		&p.SampleDevelopmentID, &metaJSON, &p.CreatedAt, &p.UpdatedAt,
+		&p.WhyWeMadeThis, &p.GarmentSpecifications, &p.Composition,
+		&p.MeasurementChartNo, &p.FabricName, &p.Fabric2, &p.GSM, &p.PharmaNo, &p.Color,
+		&p.MRP, &p.SampleDevelopmentID, &metaJSON, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -1160,7 +1169,9 @@ func (s *Service) ListMasterProducts(limit, offset int) ([]MasterProductDetail, 
 		SELECT
 			id, product_name, genre, coalesce(sku_code, ''), coalesce(brand_label, ''),
 			coalesce(why_we_made_this, ''), coalesce(garment_specifications, ''),
-			coalesce(composition, ''), mrp, coalesce(sample_development_id, ''),
+			coalesce(composition, ''), coalesce(measurement_chart_no, ''), coalesce(fabric_name, ''),
+			coalesce(fabric_2, ''), coalesce(gsm, ''), coalesce(pharma_no, ''), coalesce(color, ''),
+			mrp, coalesce(sample_development_id, ''),
 			coalesce(meta_json, '{}'), created_at, updated_at
 		FROM master_products
 		ORDER BY product_name ASC, id ASC
@@ -1178,14 +1189,30 @@ func (s *Service) ListMasterProducts(limit, offset int) ([]MasterProductDetail, 
 		var metaJSON string
 		if err := rows.Scan(
 			&p.ID, &p.ProductName, &p.Genre, &p.SKUCode, &p.BrandLabel,
-			&p.WhyWeMadeThis, &p.GarmentSpecifications, &p.Composition, &p.MRP,
-			&p.SampleDevelopmentID, &metaJSON, &p.CreatedAt, &p.UpdatedAt,
+			&p.WhyWeMadeThis, &p.GarmentSpecifications, &p.Composition,
+			&p.MeasurementChartNo, &p.FabricName, &p.Fabric2, &p.GSM, &p.PharmaNo, &p.Color,
+			&p.MRP, &p.SampleDevelopmentID, &metaJSON, &p.CreatedAt, &p.UpdatedAt,
 		); err == nil {
 			p.Meta = make(map[string]any)
 			if metaJSON != "" {
 				_ = json.Unmarshal([]byte(metaJSON), &p.Meta)
 				if ff, ok := p.Meta["fabric_features"].(string); ok {
 					p.FabricFeatures = ff
+				}
+				if p.MeasurementChartNo == "" {
+					if v, ok := p.Meta["measurement_chart_no"].(string); ok {
+						p.MeasurementChartNo = v
+					}
+				}
+				if p.FabricName == "" {
+					if v, ok := p.Meta["fabric_name"].(string); ok {
+						p.FabricName = v
+					}
+				}
+				if p.PharmaNo == "" {
+					if v, ok := p.Meta["pharma_no"].(string); ok {
+						p.PharmaNo = v
+					}
 				}
 			}
 			list = append(list, p)

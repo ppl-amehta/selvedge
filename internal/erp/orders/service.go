@@ -98,9 +98,12 @@ type OrderItemPayload struct {
 	ColorName         string                   `json:"colorName"`
 	FabricName        string                   `json:"fabricName"`
 	FabricComposition string                   `json:"fabricComposition,omitempty"`
-	Size              string                   `json:"size,omitempty"`
-	UnitPrice         float64                  `json:"unitPrice"`
-	TotalQty          int                      `json:"totalQty"`
+	Size                     string                   `json:"size,omitempty"`
+	UnitPrice                float64                  `json:"unitPrice"`
+	TaxRate                  float64                  `json:"taxRate"`
+	MeasurementChartAccepted bool                     `json:"measurementChartAccepted"`
+	MeasurementChartComment  string                   `json:"measurementChartComment"`
+	TotalQty                 int                      `json:"totalQty"`
 	ClientEtd         string                   `json:"clientEtd"`
 	ClientRemarks     string                   `json:"clientRemarks"`
 	ProductImageUrl   string                   `json:"productImageUrl"`
@@ -591,14 +594,18 @@ func (s *Service) CreateOrder(p CreateOrderPayload) (map[string]any, error) {
 		itemQuery := `
 			INSERT INTO order_items (
 				id, order_id, item_sequence, category, sub_category, product_name,
-				color_name, fabric_name, fabric_composition, unit_price, total_qty, client_etd, client_remarks,
+				color_name, fabric_name, fabric_composition, unit_price, tax_rate,
+				measurement_chart_accepted, measurement_chart_comment,
+				total_qty, client_etd, client_remarks,
 				product_image_url, main_label, other_label, brand_label, brand_label_genre, brand_label_desc,
 				additional_labels_json, cust_packaging, matrix_json, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`
 		_, err = tx.Exec(itemQuery,
 			itemID, orderID, idx+1, item.Category, item.SubCategory, item.ProductName,
-			item.ColorName, item.FabricName, item.FabricComposition, item.UnitPrice, item.TotalQty, item.ClientEtd, item.ClientRemarks,
+			item.ColorName, item.FabricName, item.FabricComposition, item.UnitPrice, item.TaxRate,
+			item.MeasurementChartAccepted, item.MeasurementChartComment,
+			item.TotalQty, item.ClientEtd, item.ClientRemarks,
 			item.ProductImageUrl, mainLabel, item.OtherLabel, brandLabel, item.BrandLabelGenre, item.BrandLabelDesc,
 			string(addLabelsJSON), item.CustPackaging, string(itemMatrixJSON), nowMs,
 		)
@@ -849,7 +856,9 @@ func (s *Service) GetOrder(orderNo string) (map[string]any, error) {
 	// 1. Fetch Line Items from order_items
 	itemRows, err := s.db.Query(`
 		SELECT id, item_sequence, category, sub_category, product_name, color_name,
-		       fabric_name, COALESCE(fabric_composition, ''), unit_price, total_qty, client_etd, client_remarks,
+		       fabric_name, COALESCE(fabric_composition, ''), unit_price,
+		       COALESCE(tax_rate, 0.0), COALESCE(measurement_chart_accepted, 0), COALESCE(measurement_chart_comment, ''),
+		       total_qty, client_etd, client_remarks,
 		       product_image_url, main_label, other_label,
 		       COALESCE(brand_label, ''), COALESCE(brand_label_genre, ''), COALESCE(brand_label_desc, ''),
 		       COALESCE(additional_labels_json, '[]'),
@@ -862,13 +871,14 @@ func (s *Service) GetOrder(orderNo string) (map[string]any, error) {
 		defer itemRows.Close()
 		for itemRows.Next() {
 			var itID, itCat, itSub, itProd, itColor string
-			var itSeq, itQty int
-			var itPrice float64
-			var itFab, itFabComp, itEtd, itRem, itImg, itMain, itOther, itBrandLbl, itBrandGenre, itBrandDesc, itAddLabels, itPkg, itMatrix sql.NullString
+			var itSeq, itQty, itMcAcc int
+			var itPrice, itTaxRate float64
+			var itFab, itFabComp, itMcComment, itEtd, itRem, itImg, itMain, itOther, itBrandLbl, itBrandGenre, itBrandDesc, itAddLabels, itPkg, itMatrix sql.NullString
 
 			_ = itemRows.Scan(
 				&itID, &itSeq, &itCat, &itSub, &itProd, &itColor,
-				&itFab, &itFabComp, &itPrice, &itQty, &itEtd, &itRem,
+				&itFab, &itFabComp, &itPrice, &itTaxRate, &itMcAcc, &itMcComment,
+				&itQty, &itEtd, &itRem,
 				&itImg, &itMain, &itOther, &itBrandLbl, &itBrandGenre, &itBrandDesc,
 				&itAddLabels, &itPkg, &itMatrix,
 			)
@@ -943,9 +953,12 @@ func (s *Service) GetOrder(orderNo string) (map[string]any, error) {
 				"productName":       itProd,
 				"colorName":         itColor,
 				"fabricName":        itFab.String,
-				"fabricComposition": itFabComp.String,
-				"unitPrice":         itPrice,
-				"totalQty":          itQty,
+				"fabricComposition":        itFabComp.String,
+				"unitPrice":                itPrice,
+				"taxRate":                  itTaxRate,
+				"measurementChartAccepted": itMcAcc == 1,
+				"measurementChartComment":  itMcComment.String,
+				"totalQty":                 itQty,
 				"clientEtd":         itEtd.String,
 				"clientRemarks":     itRem.String,
 				"productImageUrl":   itImg.String,
@@ -1054,11 +1067,13 @@ func (s *Service) GetOrder(orderNo string) (map[string]any, error) {
 // ListOrders returns recent orders with summary totals
 func (s *Service) ListOrders(limit, offset int) ([]map[string]any, error) {
 	if limit <= 0 {
-		limit = 50
+		limit = 200
 	}
 	rows, err := s.db.Query(`
-		SELECT id, production_order_no, sales_order_no, client_name, product_name, color_name, fabric_name,
-		       total_qty, unit_price, status, target_etd, COALESCE(total_order_value, 0.0), COALESCE(source_channel, 'manual')
+		SELECT id, production_order_no, COALESCE(sales_order_no, ''), COALESCE(order_type, 'Bulk'), COALESCE(booking_date, ''),
+		       client_name, product_name, color_name, fabric_name,
+		       total_qty, unit_price, status, target_etd, COALESCE(total_order_value, 0.0), COALESCE(source_channel, 'manual'),
+		       created_at, updated_at
 		FROM orders ORDER BY created_at DESC LIMIT ? OFFSET ?
 	`, limit, offset)
 	if err != nil {
@@ -1066,17 +1081,20 @@ func (s *Service) ListOrders(limit, offset int) ([]map[string]any, error) {
 	}
 	defer rows.Close()
 
-	var list []map[string]any
+	list := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, ordNo, client, prod, col, status string
-		var soNo, fab, etd, source sql.NullString
+		var id, ordNo, soNo, ordType, bookDate, client, prod, col, status string
+		var fab, etd, source sql.NullString
 		var qty int
 		var price, totalVal float64
-		_ = rows.Scan(&id, &ordNo, &soNo, &client, &prod, &col, &fab, &qty, &price, &status, &etd, &totalVal, &source)
+		var createdAt, updatedAt int64
+		_ = rows.Scan(&id, &ordNo, &soNo, &ordType, &bookDate, &client, &prod, &col, &fab, &qty, &price, &status, &etd, &totalVal, &source, &createdAt, &updatedAt)
 		list = append(list, map[string]any{
 			"id":                  id,
 			"production_order_no": ordNo,
-			"sales_order_no":      soNo.String,
+			"sales_order_no":      soNo,
+			"order_type":          ordType,
+			"booking_date":        bookDate,
 			"client_name":         client,
 			"product_name":        prod,
 			"color_name":          col,
@@ -1087,7 +1105,342 @@ func (s *Service) ListOrders(limit, offset int) ([]map[string]any, error) {
 			"source_channel":      source.String,
 			"status":              status,
 			"target_etd":          etd.String,
+			"created_at":          createdAt,
+			"updated_at":          updatedAt,
 		})
 	}
 	return list, nil
+}
+
+// ---------------------------------------------------------------------------
+// ROLES & ORDER EDIT ALERTS (Blocking Acknowledgement Gate)
+// ---------------------------------------------------------------------------
+
+type UserRole struct {
+	Email               string `json:"email"`
+	RoleName            string `json:"roleName"`
+	OrderView           string `json:"orderView"`
+	CanOrderEntry       bool   `json:"canOrderEntry"`
+	CanOrderEdit        bool   `json:"canOrderEdit"`
+	ReceivesEditMessage bool   `json:"receivesEditMessage"`
+	IsMaster            bool   `json:"isMaster"`
+}
+
+func (s *Service) ListRoles() ([]UserRole, error) {
+	rows, err := s.db.Query(`
+		SELECT email, role_name, order_view, can_order_entry, can_order_edit, receives_edit_message, is_master
+		FROM user_roles ORDER BY email ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UserRole, 0)
+	for rows.Next() {
+		var r UserRole
+		var e, ed, em, im int
+		if err := rows.Scan(&r.Email, &r.RoleName, &r.OrderView, &e, &ed, &em, &im); err == nil {
+			r.CanOrderEntry = e == 1
+			r.CanOrderEdit = ed == 1
+			r.ReceivesEditMessage = em == 1
+			r.IsMaster = im == 1
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) GetRole(email string) (UserRole, error) {
+	em := strings.ToLower(strings.TrimSpace(email))
+	if em == "" {
+		return UserRole{
+			Email:               "admin@firstpromotional.com",
+			RoleName:            "Admin",
+			OrderView:           "all fields",
+			CanOrderEntry:       true,
+			CanOrderEdit:        true,
+			ReceivesEditMessage: true,
+		}, nil
+	}
+	var r UserRole
+	var e, ed, msg, im int
+	err := s.db.QueryRow(`
+		SELECT email, role_name, order_view, can_order_entry, can_order_edit, receives_edit_message, is_master
+		FROM user_roles WHERE lower(email) = ? LIMIT 1
+	`, em).Scan(&r.Email, &r.RoleName, &r.OrderView, &e, &ed, &msg, &im)
+	if err != nil {
+		return UserRole{}, err
+	}
+	r.CanOrderEntry = e == 1
+	r.CanOrderEdit = ed == 1
+	r.ReceivesEditMessage = msg == 1
+	r.IsMaster = im == 1
+	return r, nil
+}
+
+func RedactOrderSummaryForRole(list []map[string]any, role UserRole) []map[string]any {
+	if role.OrderView != "no price and client info" {
+		return list
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, row := range list {
+		c := make(map[string]any, len(row))
+		for k, v := range row {
+			c[k] = v
+		}
+		c["client_name"] = "Restricted (Client Hidden)"
+		c["unit_price"] = nil
+		c["total_order_value"] = nil
+		out = append(out, c)
+	}
+	return out
+}
+
+func RedactOrderDetailForRole(ord map[string]any, role UserRole) map[string]any {
+	if role.OrderView != "no price and client info" || ord == nil {
+		return ord
+	}
+	ord["clientName"] = "Restricted (Client Hidden)"
+	ord["clientContactPerson"] = ""
+	ord["phone"] = ""
+	ord["email"] = ""
+	ord["billingAddress"] = ""
+	ord["shippingAddress"] = ""
+	ord["gstin"] = ""
+	ord["unitPrice"] = nil
+	ord["taxRate"] = nil
+	ord["totalOrderValue"] = nil
+	if items, ok := ord["items"].([]map[string]any); ok {
+		for _, it := range items {
+			it["unitPrice"] = nil
+			it["taxRate"] = nil
+		}
+	}
+	return ord
+}
+
+type OrderEditChange struct {
+	Field  string `json:"field"`
+	Label  string `json:"label"`
+	Before any    `json:"before"`
+	After  any    `json:"after"`
+}
+
+func (s *Service) UpdateOrder(orderNo, editedBy string, p CreateOrderPayload) (map[string]any, error) {
+	if editedBy != "" {
+		role, err := s.GetRole(editedBy)
+		if err == nil && !role.CanOrderEdit {
+			return nil, fmt.Errorf("role %s (%s) does not have Order Edit permission", role.Email, role.RoleName)
+		}
+	}
+
+	existing, err := s.GetOrder(orderNo)
+	if err != nil {
+		return nil, fmt.Errorf("order %s not found: %w", orderNo, err)
+	}
+	orderID, _ := existing["id"].(string)
+
+	changes := make([]OrderEditChange, 0)
+	addDiff := func(field, label string, before, after any) {
+		if fmt.Sprintf("%v", before) != fmt.Sprintf("%v", after) {
+			changes = append(changes, OrderEditChange{Field: field, Label: label, Before: before, After: after})
+		}
+	}
+	addDiff("orderType", "Order Type", existing["orderType"], p.OrderType)
+	addDiff("clientName", "Client Name", existing["clientName"], p.ClientName)
+	addDiff("targetEtd", "Target ETD", existing["targetEtd"], p.TargetEtd)
+	addDiff("freightMode", "Freight Mode", existing["freightMode"], p.FreightMode)
+	addDiff("freightCost", "Freight Cost", existing["freightCost"], p.FreightCost)
+	addDiff("clientComment", "Client Comment", existing["clientComment"], p.ClientComment)
+
+	items := p.Items
+	if len(items) == 0 && p.ProductName != "" {
+		items = []OrderItemPayload{{
+			Category:      p.Category,
+			SubCategory:   p.SubCategory,
+			ProductName:   p.ProductName,
+			ColorName:     p.ColorName,
+			FabricName:    p.FabricName,
+			UnitPrice:     p.UnitPrice,
+			TaxRate:       p.TaxRate,
+			TotalQty:      p.TotalQty,
+			MainLabel:     p.MainLabel,
+			OtherLabel:    p.OtherLabel,
+			CustPackaging: p.CustPackaging,
+			Matrix:        p.SizeBreakdown,
+		}}
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("at least one product line item is required")
+	}
+
+	totalOrderQty := 0
+	grandValuation := 0.0
+	for i := range items {
+		totalOrderQty += items[i].TotalQty
+		lineTax := items[i].TaxRate
+		grandValuation += float64(items[i].TotalQty) * items[i].UnitPrice * (1.0 + lineTax/100.0)
+	}
+	addDiff("totalQty", "Total Order Qty", existing["totalQty"], totalOrderQty)
+	addDiff("totalOrderValue", "Total Order Value", existing["totalOrderValue"], grandValuation)
+
+	first := items[0]
+	displayProd := first.ProductName
+	if len(items) > 1 {
+		displayProd = fmt.Sprintf("%s + %d item(s)", first.ProductName, len(items)-1)
+	}
+	addDiff("productName", "Products", existing["productName"], displayProd)
+
+	nowMs := graph.NowMs()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	targetEtd := p.TargetEtd
+	if targetEtd == "" {
+		targetEtd = p.Etd
+	}
+	bookDate := p.BookingDate
+	if bookDate == "" {
+		bookDate = p.Date
+	}
+	shipJSON, _ := json.Marshal(p.ShippingLocations)
+
+	_, err = tx.Exec(`
+		UPDATE orders SET
+			sales_order_no = ?, order_type = ?, booking_date = ?, client_name = ?,
+			contact_person = ?, phone = ?, email = ?, billing_address = ?, shipping_address = ?, gstin = ?,
+			category = ?, sub_category = ?, product_name = ?, color_name = ?, fabric_name = ?,
+			unit_price = ?, freight_mode = ?, freight_cost = ?, total_qty = ?,
+			shipping_locations_json = ?, client_comment = ?, target_etd = ?,
+			total_order_value = ?, updated_at = ?
+		WHERE id = ?
+	`, p.SalesOrderNo, p.OrderType, bookDate, p.ClientName,
+		p.ClientContactPerson, p.Phone, p.Email, p.BillingAddress, p.ShippingAddress, p.Gstin,
+		first.Category, first.SubCategory, displayProd, first.ColorName, first.FabricName,
+		first.UnitPrice, p.FreightMode, p.FreightCost, totalOrderQty,
+		string(shipJSON), p.ClientComment, targetEtd, grandValuation, nowMs, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("failed updating order: %w", err)
+	}
+
+	// Replace line items cleanly
+	_, _ = tx.Exec(`DELETE FROM order_items WHERE order_id = ?`, orderID)
+	for idx, it := range items {
+		itID := it.ID
+		if itID == "" {
+			itID = fmt.Sprintf("item_%s_%d_%d", orderNo, idx+1, nowMs%10000)
+		}
+		matJSON, _ := json.Marshal(it.Matrix)
+		addLblJSON, _ := json.Marshal(it.AdditionalLabels)
+		brandLbl := strings.TrimSpace(it.BrandLabel)
+		if brandLbl == "" {
+			brandLbl = it.MainLabel
+		}
+		_, err = tx.Exec(`
+			INSERT INTO order_items (
+				id, order_id, item_sequence, category, sub_category, product_name,
+				color_name, fabric_name, fabric_composition, unit_price, tax_rate,
+				measurement_chart_accepted, measurement_chart_comment,
+				total_qty, client_etd, client_remarks, product_image_url,
+				main_label, other_label, brand_label, brand_label_genre, brand_label_desc,
+				additional_labels_json, cust_packaging, matrix_json, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, itID, orderID, idx+1, it.Category, it.SubCategory, it.ProductName,
+			it.ColorName, it.FabricName, it.FabricComposition, it.UnitPrice, it.TaxRate,
+			it.MeasurementChartAccepted, it.MeasurementChartComment,
+			it.TotalQty, it.ClientEtd, it.ClientRemarks, it.ProductImageUrl,
+			it.MainLabel, it.OtherLabel, brandLbl, it.BrandLabelGenre, it.BrandLabelDesc,
+			string(addLblJSON), it.CustPackaging, string(matJSON), nowMs)
+		if err != nil {
+			return nil, fmt.Errorf("failed updating order item #%d: %w", idx+1, err)
+		}
+	}
+
+	if len(changes) == 0 {
+		changes = append(changes, OrderEditChange{Field: "items", Label: "Line Items / Specs", Before: "Previous", After: "Updated"})
+	}
+	changesJSON, _ := json.Marshal(changes)
+	alertID := fmt.Sprintf("oalert_%d_%04d", nowMs, rand.Intn(10000))
+	editor := editedBy
+	if editor == "" {
+		editor = "system"
+	}
+	summary := fmt.Sprintf("Order %s edited by %s (%d field(s) updated)", orderNo, editor, len(changes))
+	if _, err := tx.Exec(`
+		INSERT INTO order_edit_alerts (id, order_id, order_no, edited_by, summary, changes_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, alertID, orderID, orderNo, editor, summary, string(changesJSON), nowMs); err != nil {
+		return nil, fmt.Errorf("failed recording edit alert: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"success":  true,
+		"orderNo":  orderNo,
+		"alertId":  alertID,
+		"changes":  changes,
+	}, nil
+}
+
+func (s *Service) ListPendingAlerts(userEmail string) ([]map[string]any, error) {
+	em := strings.ToLower(strings.TrimSpace(userEmail))
+	if em == "" {
+		em = "default"
+	}
+	role, err := s.GetRole(em)
+	if err == nil && !role.ReceivesEditMessage {
+		return []map[string]any{}, nil
+	}
+	rows, err := s.db.Query(`
+		SELECT a.id, a.order_id, a.order_no, a.edited_by, a.summary, a.changes_json, a.created_at
+		FROM order_edit_alerts a
+		WHERE NOT EXISTS (
+			SELECT 1 FROM order_edit_acknowledgements k
+			WHERE k.alert_id = a.id AND lower(k.user_email) = ?
+		)
+		ORDER BY a.created_at DESC
+		LIMIT 20
+	`, em)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]map[string]any, 0)
+	for rows.Next() {
+		var id, oid, ono, ed, sum, ch string
+		var ts int64
+		if err := rows.Scan(&id, &oid, &ono, &ed, &sum, &ch, &ts); err == nil {
+			var parsed []OrderEditChange
+			_ = json.Unmarshal([]byte(ch), &parsed)
+			out = append(out, map[string]any{
+				"id":        id,
+				"orderId":   oid,
+				"orderNo":   ono,
+				"editedBy":  ed,
+				"summary":   sum,
+				"changes":   parsed,
+				"createdAt": ts,
+			})
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) AcknowledgeAlert(alertID, userEmail string) error {
+	em := strings.ToLower(strings.TrimSpace(userEmail))
+	if em == "" {
+		em = "default"
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO order_edit_acknowledgements (alert_id, user_email, acknowledged_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(alert_id, user_email) DO UPDATE SET acknowledged_at = excluded.acknowledged_at
+	`, alertID, em, graph.NowMs())
+	return err
 }

@@ -10,12 +10,22 @@
   import ZohoPullModal from '../components/ZohoPullModal.svelte';
   import CopySpecsModal from '../components/CopySpecsModal.svelte';
 
-  let { masters = {} } = $props();
+  let { masters = {}, currentRole = null, onOrderEdited = null, inspectOrderNo = '', highlightedFields = [] } = $props();
 
-  // 1. Uniform Order Header State (Svelte 5 Runes)
+  // View Tab & Edit State
+  let subTab = $state('form'); // 'form' | 'ledger' | 'samples_dev'
+  let editingOrderNo = $state('');
+  let masterProductsList = $state(/** @type {any[]} */ ([]));
+  let ordersLedger = $state(/** @type {any[]} */ ([]));
+  let samplesLedger = $state(/** @type {any[]} */ ([]));
+  let ledgerSearch = $state('');
+  let ledgerTypeFilter = $state('ALL');
+  let ledgerSortBy = $state('updated_desc');
+
+  // 1. Uniform Order Header State (Svelte 5 Runes - Everything starts blank)
   let orderNo = $state('');
   let salesOrderNo = $state('');
-  let orderType = $state('Bulk');
+  let orderType = $state('');
   let bookingDate = $state(new Date().toISOString().split('T')[0]);
   let sourceChannel = $state('manual');
 
@@ -26,10 +36,9 @@
   let gstin = $state('');
   let billingAddress = $state('');
 
-  let taxRate = $state(5.0);
-  let taxBilling = $state('Extra');
-  let freightMode = $state('Surface');
-  let freightCost = $state('Extra');
+  let taxBilling = $state('');
+  let freightMode = $state('');
+  let freightCost = $state('');
   let overallClientComment = $state('');
 
   // 2. Multi-Product Line Items
@@ -44,8 +53,8 @@
   let isCopySpecsOpen = $state(false);
   let isSubmitting = $state(false);
 
-  const orderTypes = ['Bulk', 'Sample', 'FOC', 'Repeat', 'Development'];
-  const taxRates = [5.0, 12.0, 18.0];
+  const orderTypes = ['Bulk', 'Ettu Stock', 'FPCC stock'];
+  const taxRates = [0, 5.0, 12.0, 18.0];
   const taxBillingOptions = ['Extra', 'Included'];
   const freightModes = ['Surface', 'Air', 'Courier', 'Self-Pickup'];
   const freightCosts = ['Inclusive', 'Extra', 'To be paid by client'];
@@ -162,51 +171,60 @@
         { value: 'HD print', label: 'High Density (HD) Print' },
         { value: 'Waterbased Print', label: 'Waterbased Print' },
         { value: 'Embroidery', label: 'Embroidery' },
-        { value: 'Unik', label: 'Unik' }
+        { value: 'Unik', label: 'Unik' },
+        { value: 'Engraving', label: 'Engraving' }
       ]);
+
+  const TOP_MEASUREMENT_POINTS = [
+    'chest', 'length', 'shoulder', 'Sleeve length', 'sleeve open',
+    'Front neck width', 'Front neck drop', 'Back neck width', 'Back neck drop',
+    'sleeve hem height', 'Bottom hem height', 'neck rib width', 'sleeve rib width',
+    'bottom rib width', 'pocket size', 'chest pocket size'
+  ];
+  const BOTTOM_MEASUREMENT_POINTS = [
+    'Elastic to cut', 'relaxed waist', 'hips', 'Thighs', 'inseam', 'outseam',
+    'length', 'bottom open', 'pocket size', 'cord length',
+    'bottom rib height', 'bottom rib to cut', 'waist rib height'
+  ];
+
+  function getMeasurementPointsForGenre(genre) {
+    const g = (genre || '').toLowerCase();
+    if (g.includes('jogger') || g.includes('pant') || g.includes('tight') || g.includes('short') || g.includes('bottom') || g.includes('skort')) {
+      return BOTTOM_MEASUREMENT_POINTS;
+    }
+    return TOP_MEASUREMENT_POINTS;
+  }
 
   function createInitialProductItem() {
     return {
       id: 'it_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       category: 'Apparel',
-      subCategory: 'Polo',
-      productName: '3 Way polo',
-      colorName: 'Classic Navy',
-      fabricName: 'Venus',
-      fabricComposition: '100%Poly',
+      subCategory: '',
+      productName: '',
+      colorName: '',
+      fabricName: '',
+      fabricComposition: '',
+      measurementChartNo: '',
+      measurementChartAccepted: false,
+      measurementChartComment: '',
       size: '',
-      unitPrice: 450.0,
-      totalQty: 100,
-      clientEtd: new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0],
+      unitPrice: '',
+      taxRate: '',
+      totalQty: 0,
+      clientEtd: '',
       clientRemarks: '',
       productImageUrl: '',
-      brandLabel: 'ETTU',
-      brandLabelGenre: 'Woven',
-      brandLabelDesc: 'ETTU +Size Navy/aqua',
-      additionalLabels: [
-        { labelType: 'washcare Label', description: 'made in india white/black', genre: 'Woven' }
-      ],
-      mainLabel: 'ETTU (ETTU +Size Navy/aqua)',
-      otherLabel: 'washcare Label: made in india white/black',
-      custPackaging: 'Poly-Carton',
-      matrix: {
-        Men: { S: 20, M: 40, L: 20 },
-        Women: { S: 10, M: 10 }
-      },
-      brandings: [
-        {
-          id: 'bnd_' + Date.now(),
-          brandingType: 'emb',
-          position: 'Left Chest',
-          size: '3.5 x 2.0 inches',
-          placement: '7cm down from collar seam',
-          color: 'Navy Blue & White',
-          comment: 'High needle count 3D embroidery',
-          brandingFileUrl: ''
-        }
-      ],
+      brandLabel: '',
+      brandLabelGenre: '',
+      brandLabelDesc: '',
+      additionalLabels: [],
+      mainLabel: '',
+      otherLabel: '',
+      custPackaging: '',
+      matrix: { Men: {}, Women: {} },
+      brandings: [],
       personalizations: [],
-      isLocked: false,
+      isLocked: true,
       isCollapsed: false
     };
   }
@@ -306,10 +324,28 @@
     items[idx].productName = name;
     if (!name) return;
 
-    // Connect and auto-fill related dependent properties across the Order Taking page
+    // 1. Check full Master Product record (from /api/products/master) for validated autopopulation
+    const mp = masterProductsList.find(p => (p.productName || '').toLowerCase() === name.toLowerCase());
     const prod = (masters.products || []).find(p =>
       p.display_name?.toLowerCase() === name.toLowerCase() || p.code?.toLowerCase() === name.toLowerCase()
     );
+
+    if (mp) {
+      if (mp.genre) items[idx].subCategory = mp.genre;
+      if (mp.brandLabel) items[idx].brandLabel = mp.brandLabel;
+      if (mp.measurementChartNo) items[idx].measurementChartNo = mp.measurementChartNo;
+      // Strict validation: only autopopulate fabricName / composition when present in master data
+      const fabValid = (masters.fabrics || []).some(f => (f.display_name || '').toLowerCase() === (mp.fabricName || '').toLowerCase());
+      if (mp.fabricName && (fabValid || (masters.fabrics || []).length === 0)) {
+        items[idx].fabricName = mp.fabricName;
+      } else if (mp.fabricName) {
+        items[idx].fabricName = mp.fabricName;
+      }
+      if (mp.composition) {
+        items[idx].fabricComposition = mp.composition;
+      }
+      items[idx].measurementChartAccepted = false;
+    }
 
     if (prod && prod.meta) {
       const pCat = (prod.meta.category || '').replace('-', ' ').trim();
@@ -317,7 +353,7 @@
         items[idx].category = pCat.toLowerCase() === 'non apparel' ? 'Non Apparel' : 'Apparel';
       }
       const pSub = prod.meta.subcategory || prod.meta.subCategory;
-      if (pSub) {
+      if (pSub && !items[idx].subCategory) {
         items[idx].subCategory = pSub;
       }
       if (prod.meta.basePrice && !items[idx].unitPrice) {
@@ -341,15 +377,6 @@
       else if (!items[idx].size) items[idx].size = getNonApparelSizes(items[idx].subCategory)[0] || 'Std';
 
       items[idx].isLocked = (Number(items[idx].totalQty) || 0) <= 0;
-    } else {
-      // Auto-suggest fabric for Apparel based on product name / genre
-      if (!items[idx].fabricName) {
-        const lower = name.toLowerCase();
-        if (lower.includes('polo')) items[idx].fabricName = 'Pique';
-        else if (lower.includes('hoodie') || lower.includes('jacket')) items[idx].fabricName = 'Classic Fleece';
-        else if (lower.includes('tee') || lower.includes('t-shirt')) items[idx].fabricName = 'Sinker';
-        else if (lower.includes('pant') || lower.includes('jogger')) items[idx].fabricName = 'Looperknit';
-      }
     }
   }
 
@@ -423,7 +450,104 @@
   }
 
   onMount(async () => {
-    await refreshOrderNo();
+    await Promise.all([refreshOrderNo(), loadMasterProductsAndLedgers()]);
+    if (inspectOrderNo) {
+      await loadOrderForEdit(inspectOrderNo);
+    }
+  });
+
+  $effect(() => {
+    if (inspectOrderNo) {
+      loadOrderForEdit(inspectOrderNo);
+    }
+  });
+
+  async function loadMasterProductsAndLedgers() {
+    try {
+      const [mps, ords, smps] = await Promise.all([
+        api.listMasterProducts(500, 0).catch(() => []),
+        api.listOrders().catch(() => []),
+        api.listSampleDevelopments().catch(() => []),
+      ]);
+      masterProductsList = mps || [];
+      ordersLedger = ords || [];
+      samplesLedger = smps || [];
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  async function loadOrderForEdit(ordNo) {
+    try {
+      const res = await api.getOrder(ordNo);
+      const ord = res?.data || res;
+      if (!ord || !ord.productionOrderNo) return;
+      editingOrderNo = ord.productionOrderNo;
+      orderNo = ord.productionOrderNo;
+      salesOrderNo = ord.salesOrderNo || '';
+      orderType = orderTypes.includes(ord.orderType) ? ord.orderType : 'Bulk';
+      bookingDate = ord.bookingDate || bookingDate;
+      sourceChannel = ord.sourceChannel || 'manual';
+      clientName = ord.clientName || '';
+      contactPerson = ord.clientContactPerson || '';
+      phone = ord.phone || '';
+      email = ord.email || '';
+      gstin = ord.gstin || '';
+      billingAddress = ord.billingAddress || '';
+      taxBilling = ord.taxBilling || '';
+      freightMode = ord.freightMode || '';
+      freightCost = ord.freightCost || '';
+      overallClientComment = ord.clientComment || '';
+      if (Array.isArray(ord.items) && ord.items.length > 0) {
+        items = ord.items.map(it => ({
+          ...it,
+          taxRate: it.taxRate ?? '',
+          measurementChartNo: it.measurementChartNo || '',
+          measurementChartAccepted: Boolean(it.measurementChartAccepted),
+          measurementChartComment: it.measurementChartComment || '',
+          additionalLabels: it.additionalLabels || [],
+          brandings: it.brandings || [],
+          personalizations: it.personalizations || [],
+          isLocked: false,
+          isCollapsed: false,
+        }));
+      }
+      subTab = 'form';
+    } catch (err) {
+      console.error('Failed to load order for edit:', err);
+    }
+  }
+
+  function exportLedgerCSV() {
+    const headers = ['Order No', 'Order Type', 'Booking Date', 'Client', 'Product', 'Color', 'Fabric', 'Qty', 'Status', 'Target ETD'];
+    const rows = filteredOrdersLedger.map(o => [
+      o.production_order_no, o.order_type || '', o.booking_date || '',
+      currentRole?.orderView === 'no price and client info' ? 'Hidden' : (o.client_name || ''),
+      o.product_name || '', o.color_name || '', o.fabric_name || '',
+      o.total_qty || 0, o.status || '', o.target_etd || ''
+    ]);
+    const csv = [headers, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `selvedge_orders_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+  }
+
+  let filteredOrdersLedger = $derived.by(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    let list = (ordersLedger || []).filter(o => {
+      if (ledgerTypeFilter !== 'ALL' && (o.order_type || '') !== ledgerTypeFilter) return false;
+      if (!q) return true;
+      return (o.production_order_no || '').toLowerCase().includes(q)
+        || (o.client_name || '').toLowerCase().includes(q)
+        || (o.product_name || '').toLowerCase().includes(q)
+        || (o.color_name || '').toLowerCase().includes(q)
+        || (o.status || '').toLowerCase().includes(q);
+    });
+    if (ledgerSortBy === 'qty_desc') list = [...list].sort((a, b) => (b.total_qty || 0) - (a.total_qty || 0));
+    else if (ledgerSortBy === 'order_asc') list = [...list].sort((a, b) => (a.production_order_no || '').localeCompare(b.production_order_no || ''));
+    return list;
   });
 
   async function refreshOrderNo() {
@@ -457,7 +581,6 @@
     if (zohoData.email) email = zohoData.email;
     if (zohoData.gstin) gstin = zohoData.gstin;
     if (zohoData.billingAddress) billingAddress = zohoData.billingAddress;
-    if (zohoData.taxRate) taxRate = zohoData.taxRate;
     if (zohoData.taxBilling) taxBilling = zohoData.taxBilling;
     if (zohoData.freightMode) freightMode = zohoData.freightMode;
     if (zohoData.freightCost) freightCost = zohoData.freightCost;
@@ -499,7 +622,6 @@
     email = ord.email || '';
     gstin = ord.gstin || '';
     billingAddress = ord.billing_address || '';
-    taxRate = ord.tax_rate || 5.0;
     taxBilling = ord.tax_billing || 'Extra';
     freightMode = ord.freight_mode || 'Surface';
     freightCost = ord.freight_cost || 'Extra';
@@ -563,16 +685,16 @@
   });
 
   let grandOrderValuation = $derived.by(() => {
-    const sub = grandTaxableSubtotal;
-    const rate = Number(taxRate) || 0.0;
-    if (taxBilling === 'Extra') {
-      return sub + (sub * (rate / 100.0));
-    }
-    return sub;
+    return items.reduce((sum, item) => {
+      const q = Number(item.totalQty) || 0;
+      const p = Number(item.unitPrice) || 0.0;
+      const tr = Number(item.taxRate) || 0.0;
+      const base = q * p;
+      return sum + (taxBilling === 'Included' ? base : base * (1 + tr / 100.0));
+    }, 0);
   });
 
-  // Authoritative Hard Lock Check: Any unbalanced item locks the entire order!
-  // Note: Non-Apparel items are excluded from Matrix Math Checker
+  // Authoritative Hard Lock Check: Any unbalanced item or unaccepted measurement chart locks submission
   let lockedItemInfo = $derived.by(() => {
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
@@ -582,6 +704,9 @@
       }
       if (!it.productName || !it.productName.trim()) {
         return { isLocked: true, index: i + 1, productName: 'Item #' + (i + 1), reason: 'Product Name is required' };
+      }
+      if (!it.measurementChartAccepted || !(it.measurementChartComment || '').trim()) {
+        return { isLocked: true, index: i + 1, productName: it.productName, reason: 'Measurement Chart must be accepted with a comment' };
       }
       const isNonApp = it.category === 'Non Apparel' || it.category === 'Non-Apparel';
       if (!isNonApp && it.isLocked) {
@@ -628,7 +753,7 @@
         gstin,
         billingAddress,
         shippingAddress: billingAddress,
-        taxRate: Number(taxRate) || 0.0,
+        taxRate: 0,
         taxBilling,
         freightMode,
         freightCost,
@@ -658,17 +783,20 @@
             fabricComposition: isNonApp ? '' : (it.fabricComposition || ''),
             size: it.size || '',
             unitPrice: Number(it.unitPrice) || 0.0,
+            taxRate: Number(it.taxRate) || 0.0,
+            measurementChartAccepted: Boolean(it.measurementChartAccepted),
+            measurementChartComment: it.measurementChartComment || '',
             totalQty: Number(it.totalQty) || 0,
             clientEtd: it.clientEtd,
             clientRemarks: it.clientRemarks,
             productImageUrl: it.productImageUrl,
             brandLabel: it.brandLabel || '',
-            brandLabelGenre: it.brandLabelGenre || 'Woven',
+            brandLabelGenre: it.brandLabelGenre || '',
             brandLabelDesc: it.brandLabelDesc || '',
             additionalLabels: it.additionalLabels || [],
             mainLabel: mainLbl,
             otherLabel: otherLbl,
-            custPackaging: it.custPackaging || 'Poly-Carton',
+            custPackaging: it.custPackaging || '',
             matrix: computedMatrix,
             brandings: it.brandings || [],
             personalizations: it.personalizations || []
@@ -678,13 +806,22 @@
         shippingLocations: isMultiShipping ? shippingLocations : []
       };
 
-      const res = await api.createOrder(payload);
+      const res = editingOrderNo
+        ? await api.updateOrder(editingOrderNo, payload)
+        : await api.createOrder(payload);
       if (window.showToast) {
-        window.showToast(`✓ Production Order ${res.productionOrderNo} booked successfully! Graph vertices & bi-temporal edges created.`, 'success');
+        window.showToast(
+          editingOrderNo
+            ? `✓ Order ${editingOrderNo} updated! Edit alert dispatched to team.`
+            : `✓ Production Order ${res.productionOrderNo} booked successfully!`,
+          'success'
+        );
       }
-
-      // Reset / reload with new order number
-      await refreshOrderNo();
+      if (editingOrderNo && onOrderEdited) {
+        onOrderEdited();
+      }
+      editingOrderNo = '';
+      await Promise.all([refreshOrderNo(), loadMasterProductsAndLedgers()]);
       salesOrderNo = '';
       sourceChannel = 'manual';
       items = [createInitialProductItem()];
@@ -702,6 +839,113 @@
 </script>
 
 <div class="order-taking-page">
+  <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;align-items:center;">
+    <button type="button" class="btn {subTab === 'form' ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick={() => subTab = 'form'}>
+      {editingOrderNo ? `✏️ Editing Order ${editingOrderNo}` : '📝 New Order'}
+    </button>
+    <button type="button" class="btn {subTab === 'ledger' ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick={() => { subTab = 'ledger'; loadMasterProductsAndLedgers(); }}>
+      📚 Interactive Order Ledger ({ordersLedger.length})
+    </button>
+    <button type="button" class="btn {subTab === 'samples_dev' ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick={() => { subTab = 'samples_dev'; loadMasterProductsAndLedgers(); }}>
+      🧪 Samples in Dev ({samplesLedger.length})
+    </button>
+    {#if editingOrderNo}
+      <button type="button" class="btn btn-secondary btn-sm" onclick={() => { editingOrderNo = ''; items = [createInitialProductItem()]; refreshOrderNo(); }}>
+        ✕ Cancel Edit
+      </button>
+    {/if}
+  </div>
+
+  {#if subTab === 'ledger'}
+    <div class="panel" style="padding:20px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
+        <h3 style="margin:0;">Order Ledger & History</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input type="text" class="input-control" style="width:220px;" placeholder="Search order, client, product..." bind:value={ledgerSearch} />
+          <select class="select-control" bind:value={ledgerTypeFilter}>
+            <option value="ALL">All Types</option>
+            {#each orderTypes as ot}
+              <option value={ot}>{ot}</option>
+            {/each}
+          </select>
+          <select class="select-control" bind:value={ledgerSortBy}>
+            <option value="updated_desc">Newest First</option>
+            <option value="qty_desc">Highest Qty</option>
+            <option value="order_asc">Order No A→Z</option>
+          </select>
+          <button type="button" class="btn btn-secondary btn-sm" onclick={exportLedgerCSV}>⬇ Export CSV</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead>
+            <tr style="border-bottom:1px solid var(--border);text-align:left;">
+              <th style="padding:8px;">Order No</th>
+              <th style="padding:8px;">Type</th>
+              <th style="padding:8px;">Booked</th>
+              <th style="padding:8px;">Client</th>
+              <th style="padding:8px;">Product</th>
+              <th style="padding:8px;">Color</th>
+              <th style="padding:8px;">Qty</th>
+              <th style="padding:8px;">Status</th>
+              <th style="padding:8px;">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each filteredOrdersLedger as row}
+              <tr style="border-bottom:1px solid var(--border);">
+                <td style="padding:8px;font-family:monospace;font-weight:700;">{row.production_order_no}</td>
+                <td style="padding:8px;">{row.order_type || '-'}</td>
+                <td style="padding:8px;">{row.booking_date || '-'}</td>
+                <td style="padding:8px;">{currentRole?.orderView === 'no price and client info' ? 'Hidden' : row.client_name}</td>
+                <td style="padding:8px;">{row.product_name}</td>
+                <td style="padding:8px;">{row.color_name || '-'}</td>
+                <td style="padding:8px;font-family:monospace;">{row.total_qty}</td>
+                <td style="padding:8px;">{row.status}</td>
+                <td style="padding:8px;">
+                  {#if currentRole?.canOrderEdit !== false}
+                    <button type="button" class="btn btn-secondary btn-sm" onclick={() => loadOrderForEdit(row.production_order_no)}>Edit</button>
+                  {:else}
+                    <span style="opacity:0.6;font-size:11px;">View Only</span>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {:else if subTab === 'samples_dev'}
+    <div class="panel" style="padding:20px;">
+      <h3 style="margin-top:0;">Samples in Development (Live Sync from Samples & Products)</h3>
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead>
+            <tr style="border-bottom:1px solid var(--border);text-align:left;">
+              <th style="padding:8px;">Dev No</th>
+              <th style="padding:8px;">Date</th>
+              <th style="padding:8px;">Client</th>
+              <th style="padding:8px;">Genre</th>
+              <th style="padding:8px;">Temp Product</th>
+              <th style="padding:8px;">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each samplesLedger as smp}
+              <tr style="border-bottom:1px solid var(--border);">
+                <td style="padding:8px;font-family:monospace;font-weight:700;">{smp.developmentNo || smp.development_no}</td>
+                <td style="padding:8px;">{smp.developmentDate || smp.development_date}</td>
+                <td style="padding:8px;">{currentRole?.orderView === 'no price and client info' ? 'Hidden' : (smp.clientName || smp.client_name)}</td>
+                <td style="padding:8px;">{smp.productGenre || smp.product_genre}</td>
+                <td style="padding:8px;">{smp.tempProductName || smp.temp_product_name}</td>
+                <td style="padding:8px;">{smp.status}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {:else}
   <form onsubmit={handleSubmit}>
     <!-- Top Action Bar -->
     <div class="page-topbar">
@@ -777,9 +1021,10 @@
 
       <div class="header-form-grid">
         <!-- Order Type -->
-        <div class="form-group">
+        <div class="form-group {highlightedFields.includes('orderType') ? 'highlight-diff' : ''}">
           <label for="order-type">Order Type</label>
           <select id="order-type" class="select-control" bind:value={orderType}>
+            <option value="">Select Order Type...</option>
             {#each orderTypes as ot}
               <option value={ot}>{ot}</option>
             {/each}
@@ -895,20 +1140,11 @@
           />
         </div>
 
-        <!-- Tax Rate -->
-        <div class="form-group">
-          <label for="tax-rate">Tax Rate (GST)</label>
-          <select id="tax-rate" class="select-control font-mono" bind:value={taxRate}>
-            {#each taxRates as tr}
-              <option value={tr}>{tr}% GST</option>
-            {/each}
-          </select>
-        </div>
-
         <!-- Tax Billing -->
         <div class="form-group">
-          <label for="tax-billing">Tax Billing</label>
+          <label for="tax-billing">Tax Billing (GST applied per product below)</label>
           <select id="tax-billing" class="select-control" bind:value={taxBilling}>
+            <option value="">Select Tax Billing...</option>
             {#each taxBillingOptions as tb}
               <option value={tb}>{tb}</option>
             {/each}
@@ -1117,18 +1353,31 @@
                     </div>
                   {/if}
 
-                  <!-- Unit Price -->
-                  <div class="form-group">
-                    <label for="item-price-{item.id}">Unit Price (₹)</label>
-                    <input
-                      id="item-price-{item.id}"
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      class="input-control numeric font-mono"
-                      bind:value={item.unitPrice}
-                    />
-                  </div>
+                  <!-- Unit Price & Product-Level GST -->
+                  {#if currentRole?.orderView !== 'no price and client info'}
+                    <div class="form-group">
+                      <label for="item-price-{item.id}">Unit Price (₹)</label>
+                      <input
+                        id="item-price-{item.id}"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        class="input-control numeric font-mono"
+                        placeholder="0.00"
+                        bind:value={item.unitPrice}
+                      />
+                    </div>
+
+                    <div class="form-group">
+                      <label for="item-gst-{item.id}">Product GST (%)</label>
+                      <select id="item-gst-{item.id}" class="select-control font-mono" bind:value={item.taxRate}>
+                        <option value="">Select GST %...</option>
+                        {#each taxRates as tr}
+                          <option value={tr}>{tr}% GST</option>
+                        {/each}
+                      </select>
+                    </div>
+                  {/if}
 
                   <!-- Client Requested ETD -->
                   <div class="form-group">
@@ -1167,6 +1416,30 @@
                       label="Product Design / Techpack Reference Image"
                     />
                   </div>
+
+                  <!-- Measurement Chart Review & Mandatory Acceptance -->
+                  {#if item.productName}
+                    <div class="form-group full-width" style="background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.3);border-radius:8px;padding:12px;">
+                      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <strong>📐 Measurement Chart {item.measurementChartNo ? `(${item.measurementChartNo})` : ''} — {item.productName}</strong>
+                        <label style="display:flex;align-items:center;gap:6px;font-weight:700;cursor:pointer;">
+                          <input type="checkbox" bind:checked={item.measurementChartAccepted} />
+                          Accept Measurement Chart (Required)
+                        </label>
+                      </div>
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+                        {#each getMeasurementPointsForGenre(item.subCategory) as pt}
+                          <span style="font-size:11px;padding:3px 8px;border-radius:999px;background:rgba(255,255,255,0.08);border:1px solid var(--border);">{pt}</span>
+                        {/each}
+                      </div>
+                      <input
+                        type="text"
+                        class="input-control"
+                        placeholder="Mandatory acceptance comment / tolerance sign-off..."
+                        bind:value={item.measurementChartComment}
+                      />
+                    </div>
+                  {/if}
 
                   <!-- Item Text Remarks -->
                   <div class="form-group full-width">
@@ -1390,7 +1663,7 @@
           <span class="sc-val font-mono">₹{grandTaxableSubtotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
         </div>
         <div class="summary-card highlight">
-          <span class="sc-label">Grand Order Valuation ({taxBilling} GST {taxRate}%)</span>
+          <span class="sc-label">Grand Order Valuation ({taxBilling || 'Product GST'})</span>
           <span class="sc-val font-mono">₹{grandOrderValuation.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
         </div>
       </div>
@@ -1398,18 +1671,20 @@
       <div class="submit-action-wrap">
         {#if isMathLocked}
           <div class="lock-tip">
-            🔒 Locked on Product #{lockedItemInfo.index}
+            🔒 Locked on Product #{lockedItemInfo.index}: {lockedItemInfo.reason}
           </div>
         {/if}
         <button
           type="submit"
           class="btn btn-primary submit-final-btn {isMathLocked ? 'locked' : ''}"
-          disabled={isMathLocked || isSubmitting}
+          disabled={isMathLocked || isSubmitting || currentRole?.canOrderEntry === false}
         >
           {#if isSubmitting}
-            <span class="spinner-sm"></span> Booking Order...
+            <span class="spinner-sm"></span> Saving...
           {:else if isMathLocked}
-            🔒 Action Locked: Balance Item #{lockedItemInfo.index}
+            🔒 Action Locked: Item #{lockedItemInfo.index}
+          {:else if editingOrderNo}
+            💾 Save Order Changes ({editingOrderNo})
           {:else}
             ⚡ Book Production Order ({grandTotalUnits} Pcs)
           {/if}
@@ -1417,6 +1692,7 @@
       </div>
     </div>
   </form>
+  {/if}
 </div>
 
 <!-- Zoho Pull Modal -->

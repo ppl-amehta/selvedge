@@ -1122,3 +1122,281 @@ func (s *Service) AdvanceOrderState(orderID string, targetState string, reason s
 		Message:       fmt.Sprintf("Order successfully transitioned from %s to %s", currentStatus, targetState),
 	}, nil
 }
+
+// ---------------------------------------------------------------------------
+// SIMPLER PRODUCTION PLANNING (Arjav Notes - Planning.csv) & DAILY PLAN
+// ---------------------------------------------------------------------------
+
+type SimplePlan struct {
+	ID                 string   `json:"id"`
+	OrderID            string   `json:"orderId"`
+	OrderNo            string   `json:"orderNo"`
+	BookedDate         string   `json:"bookedDate"`
+	ClientName         string   `json:"clientName"`
+	ProductID          string   `json:"productId"`
+	ProductName        string   `json:"productName"`
+	Color              string   `json:"color"`
+	DispDate           string   `json:"dispDate"`
+	OrderQty           int      `json:"orderQty"`
+	BalDispQty         int      `json:"balDispQty"`
+	PatternNos         []string `json:"patternNos"`
+	PharmaNos          []string `json:"pharmaNos"`
+	MeasurementChartNo string   `json:"measurementChartNo"`
+	MeasurementChart   any      `json:"measurementChart"`
+	CuttingVendor      string   `json:"cuttingVendor"`
+	CuttingOut         string   `json:"cuttingOut"`
+	CuttingIn          string   `json:"cuttingIn"`
+	BrandingVendor     string   `json:"brandingVendor"`
+	BrandingOut        string   `json:"brandingOut"`
+	BrandingIn         string   `json:"brandingIn"`
+	MachineVendor      string   `json:"machineVendor"`
+	MachineOut         string   `json:"machineOut"`
+	MachineIn          string   `json:"machineIn"`
+	WashingVendor      string   `json:"washingVendor"`
+	WashingOut         string   `json:"washingOut"`
+	WashingIn          string   `json:"washingIn"`
+	FinishingOut       string   `json:"finishingOut"`
+	FinishingIn        string   `json:"finishingIn"`
+	Notes              string   `json:"notes"`
+	CreatedAt          int64    `json:"createdAt"`
+	UpdatedAt          int64    `json:"updatedAt"`
+}
+
+func (s *Service) ListSimplePlans() ([]SimplePlan, error) {
+	rows, err := s.db.Query(`
+		SELECT id, order_id, order_no, booked_date, client_name, product_id, product_name,
+		       color, disp_date, order_qty, bal_disp_qty, pattern_nos_json, pharma_nos_json,
+		       measurement_chart_no, measurement_chart_json,
+		       cutting_vendor, cutting_out, cutting_in,
+		       branding_vendor, branding_out, branding_in,
+		       machine_vendor, machine_out, machine_in,
+		       washing_vendor, washing_out, washing_in,
+		       finishing_out, finishing_in, notes, created_at, updated_at
+		FROM production_plans
+		ORDER BY updated_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]SimplePlan, 0)
+	for rows.Next() {
+		var p SimplePlan
+		var patStr, phStr, mcStr string
+		if err := rows.Scan(
+			&p.ID, &p.OrderID, &p.OrderNo, &p.BookedDate, &p.ClientName, &p.ProductID, &p.ProductName,
+			&p.Color, &p.DispDate, &p.OrderQty, &p.BalDispQty, &patStr, &phStr,
+			&p.MeasurementChartNo, &mcStr,
+			&p.CuttingVendor, &p.CuttingOut, &p.CuttingIn,
+			&p.BrandingVendor, &p.BrandingOut, &p.BrandingIn,
+			&p.MachineVendor, &p.MachineOut, &p.MachineIn,
+			&p.WashingVendor, &p.WashingOut, &p.WashingIn,
+			&p.FinishingOut, &p.FinishingIn, &p.Notes, &p.CreatedAt, &p.UpdatedAt,
+		); err == nil {
+			_ = json.Unmarshal([]byte(patStr), &p.PatternNos)
+			if p.PatternNos == nil {
+				p.PatternNos = []string{}
+			}
+			_ = json.Unmarshal([]byte(phStr), &p.PharmaNos)
+			if p.PharmaNos == nil {
+				p.PharmaNos = []string{}
+			}
+			_ = json.Unmarshal([]byte(mcStr), &p.MeasurementChart)
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) UpsertSimplePlan(p SimplePlan) (SimplePlan, error) {
+	if strings.TrimSpace(p.ProductName) == "" && strings.TrimSpace(p.OrderNo) == "" {
+		return SimplePlan{}, fmt.Errorf("productName or orderNo is required")
+	}
+	now := graph.NowMs()
+	if strings.TrimSpace(p.ID) == "" {
+		p.ID = "plan_" + uuid.New().String()[:10]
+		p.CreatedAt = now
+	}
+	p.UpdatedAt = now
+	if p.PatternNos == nil {
+		p.PatternNos = []string{}
+	}
+	if p.PharmaNos == nil {
+		p.PharmaNos = []string{}
+	}
+	patJSON, _ := json.Marshal(p.PatternNos)
+	phJSON, _ := json.Marshal(p.PharmaNos)
+	mcJSON, _ := json.Marshal(p.MeasurementChart)
+
+	_, err := s.db.Exec(`
+		INSERT INTO production_plans (
+			id, order_id, order_no, booked_date, client_name, product_id, product_name,
+			color, disp_date, order_qty, bal_disp_qty, pattern_nos_json, pharma_nos_json,
+			measurement_chart_no, measurement_chart_json,
+			cutting_vendor, cutting_out, cutting_in,
+			branding_vendor, branding_out, branding_in,
+			machine_vendor, machine_out, machine_in,
+			washing_vendor, washing_out, washing_in,
+			finishing_out, finishing_in, notes, created_at, updated_at
+		) VALUES (
+			?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
+			?, ?,
+			?, ?, ?,
+			?, ?, ?,
+			?, ?, ?,
+			?, ?, ?,
+			?, ?, ?, ?, ?
+		)
+		ON CONFLICT(id) DO UPDATE SET
+			order_id = excluded.order_id,
+			order_no = excluded.order_no,
+			booked_date = excluded.booked_date,
+			client_name = excluded.client_name,
+			product_id = excluded.product_id,
+			product_name = excluded.product_name,
+			color = excluded.color,
+			disp_date = excluded.disp_date,
+			order_qty = excluded.order_qty,
+			bal_disp_qty = excluded.bal_disp_qty,
+			pattern_nos_json = excluded.pattern_nos_json,
+			pharma_nos_json = excluded.pharma_nos_json,
+			measurement_chart_no = excluded.measurement_chart_no,
+			measurement_chart_json = excluded.measurement_chart_json,
+			cutting_vendor = excluded.cutting_vendor,
+			cutting_out = excluded.cutting_out,
+			cutting_in = excluded.cutting_in,
+			branding_vendor = excluded.branding_vendor,
+			branding_out = excluded.branding_out,
+			branding_in = excluded.branding_in,
+			machine_vendor = excluded.machine_vendor,
+			machine_out = excluded.machine_out,
+			machine_in = excluded.machine_in,
+			washing_vendor = excluded.washing_vendor,
+			washing_out = excluded.washing_out,
+			washing_in = excluded.washing_in,
+			finishing_out = excluded.finishing_out,
+			finishing_in = excluded.finishing_in,
+			notes = excluded.notes,
+			updated_at = excluded.updated_at
+	`, p.ID, p.OrderID, p.OrderNo, p.BookedDate, p.ClientName, p.ProductID, p.ProductName,
+		p.Color, p.DispDate, p.OrderQty, p.BalDispQty, string(patJSON), string(phJSON),
+		p.MeasurementChartNo, string(mcJSON),
+		p.CuttingVendor, p.CuttingOut, p.CuttingIn,
+		p.BrandingVendor, p.BrandingOut, p.BrandingIn,
+		p.MachineVendor, p.MachineOut, p.MachineIn,
+		p.WashingVendor, p.WashingOut, p.WashingIn,
+		p.FinishingOut, p.FinishingIn, p.Notes, p.CreatedAt, p.UpdatedAt)
+	if err != nil {
+		return SimplePlan{}, err
+	}
+	return p, nil
+}
+
+func (s *Service) DeleteSimplePlan(id string) error {
+	_, err := s.db.Exec(`DELETE FROM production_plans WHERE id = ?`, id)
+	return err
+}
+
+type DailyPlanEvent struct {
+	ID        string `json:"id"`
+	EventDate string `json:"eventDate"`
+	Section   string `json:"section"`
+	Assignee  string `json:"assignee"`
+	PlanID    string `json:"planId"`
+	OrderNo   string `json:"orderNo"`
+	Summary   string `json:"summary"`
+	Qty       int    `json:"qty"`
+	Direction string `json:"direction"`
+	Source    string `json:"source"` // 'planning' | 'manual'
+	CreatedAt int64  `json:"createdAt"`
+}
+
+func (s *Service) ListDailyPlanEvents() ([]DailyPlanEvent, error) {
+	out := make([]DailyPlanEvent, 0)
+
+	// 1. Auto-projected events from production_plans
+	plans, err := s.ListSimplePlans()
+	if err == nil {
+		for _, p := range plans {
+			label := strings.TrimSpace(fmt.Sprintf("%s %s (%s)", p.ProductName, p.Color, p.ClientName))
+			qty := p.OrderQty
+			if p.BalDispQty > 0 {
+				qty = p.BalDispQty
+			}
+			push := func(dt, sec, assignee, dir string) {
+				dt = strings.TrimSpace(dt)
+				if dt == "" {
+					return
+				}
+				out = append(out, DailyPlanEvent{
+					ID:        fmt.Sprintf("proj_%s_%s_%s", p.ID, sec, dir),
+					EventDate: dt,
+					Section:   sec,
+					Assignee:  assignee,
+					PlanID:    p.ID,
+					OrderNo:   p.OrderNo,
+					Summary:   label,
+					Qty:       qty,
+					Direction: dir,
+					Source:    "planning",
+				})
+			}
+			push(p.DispDate, "DISPATCH", "Meenakshi", "out")
+			push(p.CuttingOut, "CUTTING", p.CuttingVendor, "out")
+			push(p.CuttingIn, "CUTTING", p.CuttingVendor, "in")
+			push(p.BrandingOut, "BRANDING", p.BrandingVendor, "out")
+			push(p.BrandingIn, "BRANDING", p.BrandingVendor, "in")
+			push(p.MachineOut, "MACHINE", p.MachineVendor, "out")
+			push(p.MachineIn, "MACHINE", p.MachineVendor, "in")
+			push(p.WashingOut, "WASHING", p.WashingVendor, "out")
+			push(p.WashingIn, "WASHING", p.WashingVendor, "in")
+			push(p.FinishingOut, "FINISHING", "FPCC", "out")
+			push(p.FinishingIn, "FINISHING", "FPCC", "in")
+		}
+	}
+
+	// 2. Manual Daily Plan rows (RAW MATERIAL IN, TRIPS FOR RIDERS, RAW MATERIAL TO BE ISSUED, etc.)
+	rows, err := s.db.Query(`
+		SELECT id, event_date, section, assignee, plan_id, order_no, summary, qty, direction, created_at
+		FROM daily_plan_events
+		ORDER BY event_date ASC, created_at DESC
+	`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var ev DailyPlanEvent
+			if err := rows.Scan(&ev.ID, &ev.EventDate, &ev.Section, &ev.Assignee, &ev.PlanID, &ev.OrderNo, &ev.Summary, &ev.Qty, &ev.Direction, &ev.CreatedAt); err == nil {
+				ev.Source = "manual"
+				out = append(out, ev)
+			}
+		}
+	}
+
+	return out, nil
+}
+
+func (s *Service) AddDailyPlanEvent(ev DailyPlanEvent) (DailyPlanEvent, error) {
+	if strings.TrimSpace(ev.EventDate) == "" || strings.TrimSpace(ev.Section) == "" || strings.TrimSpace(ev.Summary) == "" {
+		return DailyPlanEvent{}, fmt.Errorf("eventDate, section, and summary are required")
+	}
+	if strings.TrimSpace(ev.ID) == "" {
+		ev.ID = "dpe_" + uuid.New().String()[:10]
+	}
+	ev.CreatedAt = graph.NowMs()
+	ev.Source = "manual"
+	_, err := s.db.Exec(`
+		INSERT INTO daily_plan_events (id, event_date, section, assignee, plan_id, order_no, summary, qty, direction, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, ev.ID, ev.EventDate, ev.Section, ev.Assignee, ev.PlanID, ev.OrderNo, ev.Summary, ev.Qty, ev.Direction, ev.CreatedAt)
+	if err != nil {
+		return DailyPlanEvent{}, err
+	}
+	return ev, nil
+}
+
+func (s *Service) DeleteDailyPlanEvent(id string) error {
+	_, err := s.db.Exec(`DELETE FROM daily_plan_events WHERE id = ?`, id)
+	return err
+}

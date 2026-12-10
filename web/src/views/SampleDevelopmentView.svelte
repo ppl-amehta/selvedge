@@ -5,7 +5,8 @@
   import ProductImageUploader from '../components/ProductImageUploader.svelte';
   import VoiceNoteRecorder from '../components/VoiceNoteRecorder.svelte';
 
-  let { masters = {} } = $props();
+  let { masters = {}, currentRole = null } = $props();
+  let isMasterOnly = $derived(Boolean(currentRole?.isMaster));
 
   // Active Station Tab: 'sample' | 'product' | 'client-pricing'
   let activeTab = $state('sample');
@@ -19,7 +20,7 @@
   let clientId = $state('');
   let clientName = $state('');
   let sampleCategory = $state('Apparel'); // 'Apparel' | 'Non Apparel'
-  let productGenre = $state('Polo');
+  let productGenre = $state('');
   let tempProductName = $state('');
   let sampleColors = $state([]);
   let newSampleColor = $state('');
@@ -31,22 +32,12 @@
   const defaultZipAttrs = () => ({ zipType: '', teethSize: '', slider: '', closure: '', finish: '', tapeColor: '' });
   const defaultLabelAttrs = () => ({ labelCategory: 'Brand Label', labelGenre: 'Woven', labelDescription: '', baseColor: '', textColor: '' });
 
-  // Multi-item child tables
-  let sizes = $state([
-    { id: '', gender: 'Men', size: 'M', qty: 1 }
-  ]);
-  let fabrics = $state([
-    { id: '', fabricName: '', lotNo: '', average: 0.35, attrs: defaultFabricAttrs() }
-  ]);
-  let trims = $state([
-    { id: '', trimName: '', average: 3.0, attrs: defaultTrimAttrs('Button') }
-  ]);
-  let zips = $state([
-    { id: '', zipName: '', lengthAndQty: '', attrs: defaultZipAttrs() }
-  ]);
-  let labels = $state([
-    { id: '', labelName: '', attrs: defaultLabelAttrs() }
-  ]);
+  // Multi-item child tables (everything starts blank)
+  let sizes = $state([]);
+  let fabrics = $state([]);
+  let trims = $state([]);
+  let zips = $state([]);
+  let labels = $state([]);
   let pharmas = $state([
     { id: '', basePharmaNo: '', changesMade: '', newPharmaNo: '' }
   ]);
@@ -72,9 +63,11 @@
   let prodId = $state('');
   let selectedSampleToPull = $state('');
   let creationDate = $state(new Date().toISOString().split('T')[0]);
-  let prodGenre = $state('Polo');
+  let prodGenre = $state('');
   let prodName = $state('');
+  let prodColor = $state('');
   let brandLabel = $state('');
+  let brandLabelGenre = $state('');
   let skuCode = $state('');
   let whyWeMadeThis = $state('');
   let garmentSpecifications = $state('');
@@ -82,7 +75,7 @@
   let customGarmentSpecInput = $state('');
   let composition = $state('');
   let fabricFeatures = $state('');
-  let mrp = $state(1499.0);
+  let mrp = $state(/** @type {any} */ (''));
 
   // Per-Gender / Non-Apparel Multi-Image, Pharma, Sizes and Color Variant states
   let newImgUrlInput = $state({});
@@ -1344,6 +1337,8 @@
         genre: prodGenre,
         skuCode: skuCode,
         brandLabel: brandLabel,
+        brandLabelGenre: brandLabelGenre,
+        color: prodColor,
         whyWeMadeThis: whyWeMadeThis,
         garmentSpecifications: normalizedSpecs,
         fabricFeatures: fabricFeatures,
@@ -1468,7 +1463,7 @@
       <!-- MAIN FORM -->
       <div class="form-col">
         <!-- 1. SINGLE FIELDS CARD -->
-        <section class="card">
+        <section class="card" inert={isMasterOnly} style={isMasterOnly ? 'opacity:0.65;' : ''}>
           <div class="card-header">
             <span class="badge">Header Specs</span>
             <h2 class="card-title">Development Request Details</h2>
@@ -1600,7 +1595,7 @@
         </section>
 
         <!-- 2. MULTI-ROW BREAKDOWNS CARD -->
-        <section class="card">
+        <section class="card" inert={isMasterOnly} style={isMasterOnly ? 'opacity:0.65;' : ''}>
           <div class="card-header">
             <span class="badge">Multi Breakdowns</span>
             <h2 class="card-title">Sampling Materials & Sizing Breakdown</h2>
@@ -1721,7 +1716,7 @@
                       </div>
                     {/if}
                     <div class="attr-field span-2-attr">
-                      <span class="attr-label">{isNonApparel ? 'Material / Specification' : 'FPCC Fabric Name'}</span>
+                      <span class="attr-label">{isNonApparel ? 'Material / Specification' : 'FPCC Fabric Name (Avg kg/pc to be added later)'}</span>
                       <Combobox
                         items={masters.fabrics || []}
                         bind:value={fb.fabricName}
@@ -2077,7 +2072,7 @@
                 <tr>
                   <th style="width: 30%;">{isNonApparel ? 'Base Spec / Mould #' : 'Base Pharma No'}</th>
                   <th style="width: 40%;">Changes Made / Alterations</th>
-                  <th style="width: 20%;">{isNonApparel ? 'New Rev / Tooling #' : 'New Pharma No'}</th>
+                  <th style="width: 20%;">{isNonApparel ? 'New Rev / Tooling #' : 'New Pharma No (to be added later)'}</th>
                   <th style="width: 10%;"></th>
                 </tr>
               </thead>
@@ -2111,7 +2106,7 @@
           </div>
 
           <div class="form-grid">
-            <div class="field-group span-2">
+            <div class="field-group span-2" inert={isMasterOnly} style={isMasterOnly ? 'opacity:0.65;' : ''}>
               <label for="tempMeas">Temp Measurement Chart</label>
               <textarea
                 id="tempMeas"
@@ -2122,7 +2117,7 @@
               ></textarea>
             </div>
 
-            <div class="field-group span-2">
+            <div class="field-group span-2" inert={isMasterOnly} style={isMasterOnly ? 'opacity:0.65;' : ''}>
               <label for="devComm">Dev Comments (Merchandiser / Tech)</label>
               <textarea
                 id="devComm"
@@ -2133,7 +2128,12 @@
               ></textarea>
             </div>
 
-            <div class="field-group span-2">
+            <div class="field-group span-2" style={isMasterOnly ? 'border:2px solid #3b82f6;border-radius:8px;padding:10px;background:rgba(59,130,246,0.08);' : ''}>
+              {#if isMasterOnly}
+                <div style="font-size:12px;font-weight:700;color:#93c5fd;margin-bottom:6px;">
+                  🔒 Master Role Active — You may edit only your own Masters Comments below; all other fields are locked.
+                </div>
+              {/if}
               <VoiceNoteRecorder
                 bind:text={mastersComments}
                 label="Masters Comments (Voice Transcribed Pattern/Cutting Master Notes)"
@@ -2142,7 +2142,7 @@
               />
             </div>
 
-            <div class="field-group span-2">
+            <div class="field-group span-2" inert={isMasterOnly} style={isMasterOnly ? 'opacity:0.65;' : ''}>
               <label for="rework">Rework Notes (If remaking sample with edits)</label>
               <textarea
                 id="rework"
@@ -2539,6 +2539,30 @@
                 <span class="field-hint" style="font-size: 11px; color: var(--text-tertiary, #94a3b8); margin-top: 4px; display: block;">
                   Standard recommended retail price in INR (editable).
                 </span>
+              </div>
+
+              <!-- Product Color & Brand Label Genre -->
+              <div class="field-group">
+                <label for="prodColor">Product Color</label>
+                <Combobox
+                  items={masters.colors || []}
+                  bind:value={prodColor}
+                  category="color"
+                  displayKey="display_name"
+                  valueKey="display_name"
+                  allowCustom={true}
+                  placeholder="Select or type product color..."
+                />
+              </div>
+
+              <div class="field-group">
+                <label for="brandLabelGenre">Brand Label Genre (Non-compulsory)</label>
+                <select id="brandLabelGenre" class="input" bind:value={brandLabelGenre}>
+                  <option value="">Select Label Genre...</option>
+                  {#each ['Woven', 'Printed', 'DTF', 'Tareaway'] as lg}
+                    <option value={lg}>{lg}</option>
+                  {/each}
+                </select>
               </div>
             </div>
           </div>
