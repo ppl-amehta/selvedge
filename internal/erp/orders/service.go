@@ -1200,16 +1200,16 @@ func RedactOrderDetailForRole(ord map[string]any, role UserRole) map[string]any 
 	if role.OrderView != "no price and client info" || ord == nil {
 		return ord
 	}
-	ord["clientName"] = "Restricted (Client Hidden)"
-	ord["clientContactPerson"] = ""
+	ord["client_name"] = "Restricted (Client Hidden)"
+	ord["contact_person"] = ""
 	ord["phone"] = ""
 	ord["email"] = ""
-	ord["billingAddress"] = ""
-	ord["shippingAddress"] = ""
+	ord["billing_address"] = ""
+	ord["shipping_address"] = ""
 	ord["gstin"] = ""
-	ord["unitPrice"] = nil
-	ord["taxRate"] = nil
-	ord["totalOrderValue"] = nil
+	ord["unit_price"] = nil
+	ord["tax_rate"] = nil
+	ord["total_order_value"] = nil
 	if items, ok := ord["items"].([]map[string]any); ok {
 		for _, it := range items {
 			it["unitPrice"] = nil
@@ -1246,12 +1246,12 @@ func (s *Service) UpdateOrder(orderNo, editedBy string, p CreateOrderPayload) (m
 			changes = append(changes, OrderEditChange{Field: field, Label: label, Before: before, After: after})
 		}
 	}
-	addDiff("orderType", "Order Type", existing["orderType"], p.OrderType)
-	addDiff("clientName", "Client Name", existing["clientName"], p.ClientName)
-	addDiff("targetEtd", "Target ETD", existing["targetEtd"], p.TargetEtd)
-	addDiff("freightMode", "Freight Mode", existing["freightMode"], p.FreightMode)
-	addDiff("freightCost", "Freight Cost", existing["freightCost"], p.FreightCost)
-	addDiff("clientComment", "Client Comment", existing["clientComment"], p.ClientComment)
+	addDiff("orderType", "Order Type", existing["order_type"], p.OrderType)
+	addDiff("clientName", "Client Name", existing["client_name"], p.ClientName)
+	addDiff("targetEtd", "Target ETD", existing["target_etd"], p.TargetEtd)
+	addDiff("freightMode", "Freight Mode", existing["freight_mode"], p.FreightMode)
+	addDiff("freightCost", "Freight Cost", existing["freight_cost"], p.FreightCost)
+	addDiff("clientComment", "Client Comment", existing["client_comment"], p.ClientComment)
 
 	items := p.Items
 	if len(items) == 0 && p.ProductName != "" {
@@ -1281,15 +1281,15 @@ func (s *Service) UpdateOrder(orderNo, editedBy string, p CreateOrderPayload) (m
 		lineTax := items[i].TaxRate
 		grandValuation += float64(items[i].TotalQty) * items[i].UnitPrice * (1.0 + lineTax/100.0)
 	}
-	addDiff("totalQty", "Total Order Qty", existing["totalQty"], totalOrderQty)
-	addDiff("totalOrderValue", "Total Order Value", existing["totalOrderValue"], grandValuation)
+	addDiff("totalQty", "Total Order Qty", existing["total_qty"], totalOrderQty)
+	addDiff("totalOrderValue", "Total Order Value", existing["total_order_value"], grandValuation)
 
 	first := items[0]
 	displayProd := first.ProductName
 	if len(items) > 1 {
 		displayProd = fmt.Sprintf("%s + %d item(s)", first.ProductName, len(items)-1)
 	}
-	addDiff("productName", "Products", existing["productName"], displayProd)
+	addDiff("productName", "Products", existing["product_name"], displayProd)
 
 	nowMs := graph.NowMs()
 	tx, err := s.db.Begin()

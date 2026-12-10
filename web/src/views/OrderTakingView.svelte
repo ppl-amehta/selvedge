@@ -481,40 +481,59 @@
     try {
       const res = await api.getOrder(ordNo);
       const ord = res?.data || res;
-      if (!ord || !ord.productionOrderNo) return;
-      editingOrderNo = ord.productionOrderNo;
-      orderNo = ord.productionOrderNo;
-      salesOrderNo = ord.salesOrderNo || '';
-      orderType = orderTypes.includes(ord.orderType) ? ord.orderType : 'Bulk';
-      bookingDate = ord.bookingDate || bookingDate;
-      sourceChannel = ord.sourceChannel || 'manual';
-      clientName = ord.clientName || '';
-      contactPerson = ord.clientContactPerson || '';
+      const resolvedOrdNo = ord?.production_order_no || ord?.productionOrderNo;
+      if (!ord || !resolvedOrdNo) {
+        if (window.showToast) window.showToast(`Could not load order ${ordNo}`, 'error');
+        return;
+      }
+      editingOrderNo = resolvedOrdNo;
+      orderNo = resolvedOrdNo;
+      salesOrderNo = ord.sales_order_no || ord.salesOrderNo || '';
+      const rawType = ord.order_type || ord.orderType || '';
+      orderType = orderTypes.includes(rawType) ? rawType : 'Bulk';
+      bookingDate = ord.booking_date || ord.bookingDate || bookingDate;
+      sourceChannel = ord.source_channel || ord.sourceChannel || 'manual';
+      clientName = ord.client_name || ord.clientName || '';
+      contactPerson = ord.contact_person || ord.clientContactPerson || '';
       phone = ord.phone || '';
       email = ord.email || '';
       gstin = ord.gstin || '';
-      billingAddress = ord.billingAddress || '';
-      taxBilling = ord.taxBilling || '';
-      freightMode = ord.freightMode || '';
-      freightCost = ord.freightCost || '';
-      overallClientComment = ord.clientComment || '';
+      billingAddress = ord.billing_address || ord.billingAddress || '';
+      taxBilling = ord.tax_billing || ord.taxBilling || '';
+      freightMode = ord.freight_mode || ord.freightMode || '';
+      freightCost = ord.freight_cost || ord.freightCost || '';
+      overallClientComment = ord.client_comment || ord.clientComment || '';
+
+      const locs = Array.isArray(ord.shippingLocations) ? ord.shippingLocations : [];
+      shippingLocations = locs;
+      isMultiShipping = locs.length > 1;
+
       if (Array.isArray(ord.items) && ord.items.length > 0) {
-        items = ord.items.map(it => ({
-          ...it,
-          taxRate: it.taxRate ?? '',
-          measurementChartNo: it.measurementChartNo || '',
-          measurementChartAccepted: Boolean(it.measurementChartAccepted),
-          measurementChartComment: it.measurementChartComment || '',
-          additionalLabels: it.additionalLabels || [],
-          brandings: it.brandings || [],
-          personalizations: it.personalizations || [],
-          isLocked: false,
-          isCollapsed: false,
-        }));
+        items = ord.items.map(it => {
+          const isNonApp = it.category === 'Non Apparel' || it.category === 'Non-Apparel';
+          const generalKeys = Object.keys(it.matrix?.General || {});
+          const mp = masterProductsList.find(p => (p.productName || '').toLowerCase() === (it.productName || '').toLowerCase());
+          return {
+            ...it,
+            category: isNonApp ? 'Non Apparel' : 'Apparel',
+            size: it.size || (isNonApp ? (generalKeys[0] || '') : ''),
+            taxRate: it.taxRate ?? ord.tax_rate ?? '',
+            measurementChartNo: it.measurementChartNo || mp?.measurementChartNo || '',
+            measurementChartAccepted: Boolean(it.measurementChartAccepted),
+            measurementChartComment: it.measurementChartComment || '',
+            additionalLabels: it.additionalLabels || [],
+            brandings: it.brandings || [],
+            personalizations: it.personalizations || [],
+            isLocked: false,
+            isCollapsed: false,
+          };
+        });
       }
       subTab = 'form';
+      if (window.showToast) window.showToast(`Loaded order ${resolvedOrdNo} into editor`, 'info');
     } catch (err) {
       console.error('Failed to load order for edit:', err);
+      if (window.showToast) window.showToast('Failed to load order: ' + err.message, 'error');
     }
   }
 
