@@ -132,6 +132,73 @@ func NewRouter(svc AppServices) http.Handler {
 		})
 	})
 
+	resolveSessionRole := func(req *http.Request) (orders.UserRole, bool) {
+		if c, err := req.Cookie("selvedge_session"); err == nil && c.Value != "" {
+			if role, rErr := svc.Orders.GetSessionRole(c.Value); rErr == nil {
+				return role, true
+			}
+		}
+		if auth := req.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+			tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+			if role, rErr := svc.Orders.GetSessionRole(tok); rErr == nil {
+				return role, true
+			}
+		}
+		return orders.UserRole{}, false
+	}
+
+	// 3a. Authentication & Session Endpoints
+	r.Route("/api/auth", func(r chi.Router) {
+		r.Post("/login", func(w http.ResponseWriter, req *http.Request) {
+			var body struct {
+				Email    string `json:"email"`
+				Password string `json:"password"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				renderError(w, http.StatusBadRequest, "Invalid JSON payload")
+				return
+			}
+			token, role, err := svc.Orders.Authenticate(body.Email, body.Password)
+			if err != nil {
+				renderError(w, http.StatusUnauthorized, err.Error())
+				return
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name:     "selvedge_session",
+				Value:    token,
+				Path:     "/",
+				HttpOnly: true,
+				SameSite: http.SameSiteLaxMode,
+				MaxAge:   30 * 24 * 60 * 60,
+			})
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "user": role})
+		})
+
+		r.Post("/logout", func(w http.ResponseWriter, req *http.Request) {
+			if c, err := req.Cookie("selvedge_session"); err == nil {
+				_ = svc.Orders.Logout(c.Value)
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name:     "selvedge_session",
+				Value:    "",
+				Path:     "/",
+				HttpOnly: true,
+				SameSite: http.SameSiteLaxMode,
+				MaxAge:   -1,
+			})
+			renderJSON(w, http.StatusOK, map[string]any{"success": true})
+		})
+
+		r.Get("/me", func(w http.ResponseWriter, req *http.Request) {
+			role, ok := resolveSessionRole(req)
+			if !ok {
+				renderError(w, http.StatusUnauthorized, "Not authenticated")
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": role})
+		})
+	})
+
 	// 3. Orders Endpoints
 	r.Route("/api/orders", func(r chi.Router) {
 		r.Get("/next-order-no", func(w http.ResponseWriter, req *http.Request) {
@@ -165,6 +232,10 @@ func NewRouter(svc AppServices) http.Handler {
 		})
 
 		r.Post("/", func(w http.ResponseWriter, req *http.Request) {
+			if actor, ok := resolveSessionRole(req); ok && !actor.CanOrderEntry {
+				renderError(w, http.StatusForbidden, fmt.Sprintf("Role %s (%s) does not have Order Entry permission", actor.Email, actor.RoleName))
+				return
+			}
 			var payload orders.CreateOrderPayload
 			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 				renderError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -179,9 +250,13 @@ func NewRouter(svc AppServices) http.Handler {
 		})
 
 		r.Get("/alerts", func(w http.ResponseWriter, req *http.Request) {
-			email := req.Header.Get("X-User-Email")
+			email := ""
+			if actor, ok := resolveSessionRole(req); ok {
+				email = actor.Email
+			}
 			if email == "" {
-				email = req.URL.Query().Get("email")
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": []any{}})
+				return
 			}
 			alerts, err := svc.Orders.ListPendingAlerts(email)
 			if err != nil {
@@ -193,15 +268,12 @@ func NewRouter(svc AppServices) http.Handler {
 
 		r.Post("/alerts/{id}/ack", func(w http.ResponseWriter, req *http.Request) {
 			id := chi.URLParam(req, "id")
-			email := req.Header.Get("X-User-Email")
-			if email == "" {
-				var body struct {
-					Email string `json:"email"`
-				}
-				_ = json.NewDecoder(req.Body).Decode(&body)
-				email = body.Email
+			actor, ok := resolveSessionRole(req)
+			if !ok {
+				renderError(w, http.StatusUnauthorized, "Authentication required")
+				return
 			}
-			if err := svc.Orders.AcknowledgeAlert(id, email); err != nil {
+			if err := svc.Orders.AcknowledgeAlert(id, actor.Email); err != nil {
 				renderError(w, http.StatusBadRequest, err.Error())
 				return
 			}
@@ -210,13 +282,21 @@ func NewRouter(svc AppServices) http.Handler {
 
 		r.Put("/{orderNo}", func(w http.ResponseWriter, req *http.Request) {
 			orderNo := chi.URLParam(req, "orderNo")
-			email := req.Header.Get("X-User-Email")
+			actor, ok := resolveSessionRole(req)
+			if !ok {
+				renderError(w, http.StatusUnauthorized, "Sign in required to edit orders")
+				return
+			}
+			if !actor.CanOrderEdit {
+				renderError(w, http.StatusForbidden, fmt.Sprintf("Role %s (%s) does not have Order Edit permission", actor.Email, actor.RoleName))
+				return
+			}
 			var payload orders.CreateOrderPayload
 			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 				renderError(w, http.StatusBadRequest, "Invalid JSON payload")
 				return
 			}
-			res, err := svc.Orders.UpdateOrder(orderNo, email, payload)
+			res, err := svc.Orders.UpdateOrder(orderNo, actor.Email, payload)
 			if err != nil {
 				status := http.StatusBadRequest
 				if strings.Contains(err.Error(), "permission") {
@@ -235,10 +315,8 @@ func NewRouter(svc AppServices) http.Handler {
 				renderError(w, http.StatusNotFound, "Order not found: "+err.Error())
 				return
 			}
-			if email := req.Header.Get("X-User-Email"); email != "" {
-				if role, rErr := svc.Orders.GetRole(email); rErr == nil {
-					ord = orders.RedactOrderDetailForRole(ord, role)
-				}
+			if actor, ok := resolveSessionRole(req); ok {
+				ord = orders.RedactOrderDetailForRole(ord, actor)
 			}
 			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": ord})
 		})
@@ -249,18 +327,25 @@ func NewRouter(svc AppServices) http.Handler {
 				renderError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			if email := req.Header.Get("X-User-Email"); email != "" {
-				if role, rErr := svc.Orders.GetRole(email); rErr == nil {
-					list = orders.RedactOrderSummaryForRole(list, role)
-				}
+			if actor, ok := resolveSessionRole(req); ok {
+				list = orders.RedactOrderSummaryForRole(list, actor)
 			}
 			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": list})
 		})
 	})
 
-	// 3b. Roles & Rights Endpoints
+	// 3b. Roles & Rights Endpoints (Session-authenticated Admin Management)
 	r.Route("/api/roles", func(r chi.Router) {
 		r.Get("/", func(w http.ResponseWriter, req *http.Request) {
+			c, err := req.Cookie("selvedge_session")
+			if err != nil || c.Value == "" {
+				renderError(w, http.StatusUnauthorized, "Authentication required")
+				return
+			}
+			if _, err := svc.Orders.GetSessionRole(c.Value); err != nil {
+				renderError(w, http.StatusUnauthorized, "Invalid or expired session")
+				return
+			}
 			roles, err := svc.Orders.ListRoles()
 			if err != nil {
 				renderError(w, http.StatusInternalServerError, err.Error())
@@ -268,17 +353,54 @@ func NewRouter(svc AppServices) http.Handler {
 			}
 			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": roles})
 		})
-		r.Get("/me", func(w http.ResponseWriter, req *http.Request) {
-			email := req.Header.Get("X-User-Email")
-			if email == "" {
-				email = req.URL.Query().Get("email")
-			}
-			role, err := svc.Orders.GetRole(email)
-			if err != nil {
-				renderError(w, http.StatusNotFound, "Role not found")
+		r.Post("/", func(w http.ResponseWriter, req *http.Request) {
+			c, err := req.Cookie("selvedge_session")
+			if err != nil || c.Value == "" {
+				renderError(w, http.StatusUnauthorized, "Authentication required")
 				return
 			}
-			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": role})
+			actor, err := svc.Orders.GetSessionRole(c.Value)
+			if err != nil {
+				renderError(w, http.StatusUnauthorized, "Invalid session")
+				return
+			}
+			var payload orders.UserRolePayload
+			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+				renderError(w, http.StatusBadRequest, "Invalid JSON payload")
+				return
+			}
+			saved, err := svc.Orders.UpsertUserRole(actor, payload)
+			if err != nil {
+				status := http.StatusBadRequest
+				if strings.Contains(err.Error(), "forbidden") {
+					status = http.StatusForbidden
+				}
+				renderError(w, status, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": saved})
+		})
+		r.Delete("/{email}", func(w http.ResponseWriter, req *http.Request) {
+			c, err := req.Cookie("selvedge_session")
+			if err != nil || c.Value == "" {
+				renderError(w, http.StatusUnauthorized, "Authentication required")
+				return
+			}
+			actor, err := svc.Orders.GetSessionRole(c.Value)
+			if err != nil {
+				renderError(w, http.StatusUnauthorized, "Invalid session")
+				return
+			}
+			target := chi.URLParam(req, "email")
+			if err := svc.Orders.DeleteUserRole(actor, target); err != nil {
+				status := http.StatusBadRequest
+				if strings.Contains(err.Error(), "forbidden") {
+					status = http.StatusForbidden
+				}
+				renderError(w, status, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true})
 		})
 	})
 

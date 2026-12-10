@@ -20,7 +20,7 @@ export function setActiveUserEmail(email) {
 }
 
 function authHeaders(extra = {}) {
-  return { 'X-User-Email': getActiveUserEmail(), ...extra };
+  return { ...extra };
 }
 
 async function parseJsonSafe(res, fallbackMsg) {
@@ -116,33 +116,68 @@ export const api = {
     return json.data || [];
   },
 
-  async getRoles() {
-    const res = await fetch(`${API_BASE}/roles`);
-    const json = await res.json();
-    return json.data || [];
+  async login(email, password) {
+    const res = await fetch(`${API_BASE}/auth/login`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    return parseJsonSafe(res, 'Sign in failed');
   },
 
-  async getMyRole(email = getActiveUserEmail()) {
-    const res = await fetch(`${API_BASE}/roles/me?email=${encodeURIComponent(email)}`, {
-      headers: authHeaders(),
+  async logout() {
+    const res = await fetch(`${API_BASE}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
     });
+    return parseJsonSafe(res, 'Sign out failed');
+  },
+
+  async getMe() {
+    const res = await fetch(`${API_BASE}/auth/me`, { credentials: 'include' });
+    if (res.status === 401) return null;
     const json = await res.json();
     return json.data || null;
   },
 
-  async getOrderAlerts(email = getActiveUserEmail()) {
-    const res = await fetch(`${API_BASE}/orders/alerts?email=${encodeURIComponent(email)}`, {
-      headers: authHeaders(),
-    });
+  async getRoles() {
+    const res = await fetch(`${API_BASE}/roles`, { credentials: 'include' });
+    if (!res.ok) return [];
     const json = await res.json();
     return json.data || [];
   },
 
-  async acknowledgeOrderAlert(id, email = getActiveUserEmail()) {
+  async saveUserRole(payload) {
+    const res = await fetch(`${API_BASE}/roles`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(res, 'Failed to save user role');
+  },
+
+  async deleteUserRole(email) {
+    const res = await fetch(`${API_BASE}/roles/${encodeURIComponent(email)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    return parseJsonSafe(res, 'Failed to delete user role');
+  },
+
+  async getOrderAlerts() {
+    const res = await fetch(`${API_BASE}/orders/alerts`, { credentials: 'include' });
+    const json = await res.json();
+    return json.data || [];
+  },
+
+  async acknowledgeOrderAlert(id) {
     const res = await fetch(`${API_BASE}/orders/alerts/${encodeURIComponent(id)}/ack`, {
       method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ email }),
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
     });
     return parseJsonSafe(res, 'Failed to acknowledge alert');
   },

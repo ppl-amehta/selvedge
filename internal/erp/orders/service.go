@@ -1,11 +1,15 @@
 package orders
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
+	mrand "math/rand"
 	"regexp"
 	"strings"
 	"time"
@@ -314,7 +318,7 @@ func (s *Service) CreateOrder(p CreateOrderPayload) (map[string]any, error) {
 				bType = "other"
 			}
 			legacyBrandings = append(legacyBrandings, BrandingPayload{
-				ID:              fmt.Sprintf("bnd_%d_%d", nowMs, rand.Intn(10000)),
+				ID:              fmt.Sprintf("bnd_%d_%d", nowMs, mrand.Intn(10000)),
 				BrandingType:    bType,
 				Placement:       p.BrandingType,
 				BrandingFileURL: p.BrandingFileUrl,
@@ -478,7 +482,7 @@ func (s *Service) CreateOrder(p CreateOrderPayload) (map[string]any, error) {
 	var clientID string
 	err = tx.QueryRow("SELECT id FROM master_entities WHERE name = ? AND (entity_type = 'client' OR entity_type = 'both') LIMIT 1", clientName).Scan(&clientID)
 	if errors.Is(err, sql.ErrNoRows) {
-		clientID = fmt.Sprintf("ent_client_%d_%d", nowMs, rand.Intn(10000))
+		clientID = fmt.Sprintf("ent_client_%d_%d", nowMs, mrand.Intn(10000))
 		_, err = tx.Exec(`
 			INSERT INTO master_entities (id, name, entity_type, contact_person, phone, email, gstin, address, created_at)
 			VALUES (?, ?, 'client', ?, ?, ?, ?, ?, ?)
@@ -1124,11 +1128,70 @@ type UserRole struct {
 	CanOrderEdit        bool   `json:"canOrderEdit"`
 	ReceivesEditMessage bool   `json:"receivesEditMessage"`
 	IsMaster            bool   `json:"isMaster"`
+	IsAdmin             bool   `json:"isAdmin"`
+	IsActive            bool   `json:"isActive"`
+}
+
+type UserRolePayload struct {
+	Email               string `json:"email"`
+	RoleName            string `json:"roleName"`
+	OrderView           string `json:"orderView"`
+	CanOrderEntry       bool   `json:"canOrderEntry"`
+	CanOrderEdit        bool   `json:"canOrderEdit"`
+	ReceivesEditMessage bool   `json:"receivesEditMessage"`
+	IsMaster            bool   `json:"isMaster"`
+	IsAdmin             bool   `json:"isAdmin"`
+	IsActive            bool   `json:"isActive"`
+	Password            string `json:"password,omitempty"`
+}
+
+func hashPassword(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	digest := deriveHash(password, salt)
+	return "v1$" + hex.EncodeToString(salt) + "$" + hex.EncodeToString(digest), nil
+}
+
+func deriveHash(password string, salt []byte) []byte {
+	cur := append([]byte{}, salt...)
+	cur = append(cur, []byte(password)...)
+	sum := sha256.Sum256(cur)
+	for i := 0; i < 4096; i++ {
+		next := make([]byte, 0, len(salt)+len(sum))
+		next = append(next, salt...)
+		next = append(next, sum[:]...)
+		sum = sha256.Sum256(next)
+	}
+	return sum[:]
+}
+
+func verifyPassword(password, stored string) bool {
+	if stored == "" {
+		// Initial bootstrap PIN for seeded accounts before first password change
+		return subtle.ConstantTimeCompare([]byte(password), []byte("fpcc2026")) == 1
+	}
+	parts := strings.Split(stored, "$")
+	if len(parts) != 3 || parts[0] != "v1" {
+		return false
+	}
+	salt, err := hex.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	want, err := hex.DecodeString(parts[2])
+	if err != nil {
+		return false
+	}
+	got := deriveHash(password, salt)
+	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
 func (s *Service) ListRoles() ([]UserRole, error) {
 	rows, err := s.db.Query(`
-		SELECT email, role_name, order_view, can_order_entry, can_order_edit, receives_edit_message, is_master
+		SELECT email, role_name, order_view, can_order_entry, can_order_edit, receives_edit_message, is_master,
+		       COALESCE(is_admin, 0), COALESCE(is_active, 1)
 		FROM user_roles ORDER BY email ASC
 	`)
 	if err != nil {
@@ -1138,12 +1201,14 @@ func (s *Service) ListRoles() ([]UserRole, error) {
 	out := make([]UserRole, 0)
 	for rows.Next() {
 		var r UserRole
-		var e, ed, em, im int
-		if err := rows.Scan(&r.Email, &r.RoleName, &r.OrderView, &e, &ed, &em, &im); err == nil {
+		var e, ed, em, im, ia, act int
+		if err := rows.Scan(&r.Email, &r.RoleName, &r.OrderView, &e, &ed, &em, &im, &ia, &act); err == nil {
 			r.CanOrderEntry = e == 1
 			r.CanOrderEdit = ed == 1
 			r.ReceivesEditMessage = em == 1
 			r.IsMaster = im == 1
+			r.IsAdmin = ia == 1
+			r.IsActive = act == 1
 			out = append(out, r)
 		}
 	}
@@ -1153,21 +1218,15 @@ func (s *Service) ListRoles() ([]UserRole, error) {
 func (s *Service) GetRole(email string) (UserRole, error) {
 	em := strings.ToLower(strings.TrimSpace(email))
 	if em == "" {
-		return UserRole{
-			Email:               "admin@firstpromotional.com",
-			RoleName:            "Admin",
-			OrderView:           "all fields",
-			CanOrderEntry:       true,
-			CanOrderEdit:        true,
-			ReceivesEditMessage: true,
-		}, nil
+		return UserRole{}, fmt.Errorf("email is required")
 	}
 	var r UserRole
-	var e, ed, msg, im int
+	var e, ed, msg, im, ia, act int
 	err := s.db.QueryRow(`
-		SELECT email, role_name, order_view, can_order_entry, can_order_edit, receives_edit_message, is_master
+		SELECT email, role_name, order_view, can_order_entry, can_order_edit, receives_edit_message, is_master,
+		       COALESCE(is_admin, 0), COALESCE(is_active, 1)
 		FROM user_roles WHERE lower(email) = ? LIMIT 1
-	`, em).Scan(&r.Email, &r.RoleName, &r.OrderView, &e, &ed, &msg, &im)
+	`, em).Scan(&r.Email, &r.RoleName, &r.OrderView, &e, &ed, &msg, &im, &ia, &act)
 	if err != nil {
 		return UserRole{}, err
 	}
@@ -1175,7 +1234,173 @@ func (s *Service) GetRole(email string) (UserRole, error) {
 	r.CanOrderEdit = ed == 1
 	r.ReceivesEditMessage = msg == 1
 	r.IsMaster = im == 1
+	r.IsAdmin = ia == 1
+	r.IsActive = act == 1
 	return r, nil
+}
+
+func (s *Service) Authenticate(email, password string) (string, UserRole, error) {
+	em := strings.ToLower(strings.TrimSpace(email))
+	if em == "" || password == "" {
+		return "", UserRole{}, fmt.Errorf("email and password are required")
+	}
+	var r UserRole
+	var passHash string
+	var e, ed, msg, im, ia, act int
+	err := s.db.QueryRow(`
+		SELECT email, role_name, order_view, can_order_entry, can_order_edit, receives_edit_message, is_master,
+		       COALESCE(is_admin, 0), COALESCE(is_active, 1), COALESCE(password_hash, '')
+		FROM user_roles WHERE lower(email) = ? LIMIT 1
+	`, em).Scan(&r.Email, &r.RoleName, &r.OrderView, &e, &ed, &msg, &im, &ia, &act, &passHash)
+	if err != nil {
+		return "", UserRole{}, fmt.Errorf("invalid email or password")
+	}
+	if act == 0 {
+		return "", UserRole{}, fmt.Errorf("account is deactivated; contact an administrator")
+	}
+	if !verifyPassword(password, passHash) {
+		return "", UserRole{}, fmt.Errorf("invalid email or password")
+	}
+
+	// Upgrade blank bootstrap hash cleanly on first login
+	if passHash == "" {
+		if hashed, hErr := hashPassword(password); hErr == nil {
+			_, _ = s.db.Exec(`UPDATE user_roles SET password_hash = ?, updated_at = ? WHERE lower(email) = ?`, hashed, graph.NowMs(), em)
+		}
+	}
+
+	tokBytes := make([]byte, 32)
+	if _, err := rand.Read(tokBytes); err != nil {
+		return "", UserRole{}, err
+	}
+	token := hex.EncodeToString(tokBytes)
+	now := graph.NowMs()
+	exp := now + (30 * 24 * 60 * 60 * 1000) // 30 days
+	_, err = s.db.Exec(`
+		INSERT INTO user_sessions (token, user_email, created_at, expires_at)
+		VALUES (?, ?, ?, ?)
+	`, token, r.Email, now, exp)
+	if err != nil {
+		return "", UserRole{}, fmt.Errorf("failed creating session: %w", err)
+	}
+
+	r.CanOrderEntry = e == 1
+	r.CanOrderEdit = ed == 1
+	r.ReceivesEditMessage = msg == 1
+	r.IsMaster = im == 1
+	r.IsAdmin = ia == 1
+	r.IsActive = act == 1
+	return token, r, nil
+}
+
+func (s *Service) GetSessionRole(token string) (UserRole, error) {
+	t := strings.TrimSpace(token)
+	if t == "" {
+		return UserRole{}, fmt.Errorf("missing session token")
+	}
+	var email string
+	var exp int64
+	err := s.db.QueryRow(`SELECT user_email, expires_at FROM user_sessions WHERE token = ? LIMIT 1`, t).Scan(&email, &exp)
+	if err != nil {
+		return UserRole{}, fmt.Errorf("invalid session")
+	}
+	if graph.NowMs() > exp {
+		_, _ = s.db.Exec(`DELETE FROM user_sessions WHERE token = ?`, t)
+		return UserRole{}, fmt.Errorf("session expired")
+	}
+	role, err := s.GetRole(email)
+	if err != nil || !role.IsActive {
+		return UserRole{}, fmt.Errorf("account inactive")
+	}
+	return role, nil
+}
+
+func (s *Service) Logout(token string) error {
+	if strings.TrimSpace(token) == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`DELETE FROM user_sessions WHERE token = ?`, strings.TrimSpace(token))
+	return err
+}
+
+func (s *Service) UpsertUserRole(actor UserRole, p UserRolePayload) (UserRole, error) {
+	if !actor.IsAdmin {
+		return UserRole{}, fmt.Errorf("forbidden: admin privileges required")
+	}
+	em := strings.ToLower(strings.TrimSpace(p.Email))
+	if em == "" || !strings.Contains(em, "@") {
+		return UserRole{}, fmt.Errorf("valid email is required")
+	}
+	orderView := strings.TrimSpace(p.OrderView)
+	if orderView != "no price and client info" {
+		orderView = "all fields"
+	}
+	roleName := strings.TrimSpace(p.RoleName)
+	if roleName == "" {
+		roleName = "Staff"
+	}
+	now := graph.NowMs()
+
+	var existingHash string
+	_ = s.db.QueryRow(`SELECT COALESCE(password_hash, '') FROM user_roles WHERE lower(email) = ?`, em).Scan(&existingHash)
+	passHash := existingHash
+	if strings.TrimSpace(p.Password) != "" {
+		hashed, err := hashPassword(strings.TrimSpace(p.Password))
+		if err != nil {
+			return UserRole{}, err
+		}
+		passHash = hashed
+	} else if passHash == "" {
+		hashed, err := hashPassword("fpcc2026")
+		if err == nil {
+			passHash = hashed
+		}
+	}
+
+	b2i := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+
+	_, err := s.db.Exec(`
+		INSERT INTO user_roles (
+			email, role_name, order_view, can_order_entry, can_order_edit,
+			receives_edit_message, is_master, is_admin, is_active, password_hash, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(email) DO UPDATE SET
+			role_name = excluded.role_name,
+			order_view = excluded.order_view,
+			can_order_entry = excluded.can_order_entry,
+			can_order_edit = excluded.can_order_edit,
+			receives_edit_message = excluded.receives_edit_message,
+			is_master = excluded.is_master,
+			is_admin = excluded.is_admin,
+			is_active = excluded.is_active,
+			password_hash = excluded.password_hash,
+			updated_at = excluded.updated_at
+	`, em, roleName, orderView, b2i(p.CanOrderEntry), b2i(p.CanOrderEdit),
+		b2i(p.ReceivesEditMessage), b2i(p.IsMaster), b2i(p.IsAdmin), b2i(p.IsActive), passHash, now)
+	if err != nil {
+		return UserRole{}, err
+	}
+	if !p.IsActive {
+		_, _ = s.db.Exec(`DELETE FROM user_sessions WHERE lower(user_email) = ?`, em)
+	}
+	return s.GetRole(em)
+}
+
+func (s *Service) DeleteUserRole(actor UserRole, targetEmail string) error {
+	if !actor.IsAdmin {
+		return fmt.Errorf("forbidden: admin privileges required")
+	}
+	em := strings.ToLower(strings.TrimSpace(targetEmail))
+	if em == strings.ToLower(actor.Email) {
+		return fmt.Errorf("cannot delete your own active admin account")
+	}
+	_, err := s.db.Exec(`DELETE FROM user_roles WHERE lower(email) = ?`, em)
+	return err
 }
 
 func RedactOrderSummaryForRole(list []map[string]any, role UserRole) []map[string]any {
@@ -1363,7 +1588,7 @@ func (s *Service) UpdateOrder(orderNo, editedBy string, p CreateOrderPayload) (m
 		changes = append(changes, OrderEditChange{Field: "items", Label: "Line Items / Specs", Before: "Previous", After: "Updated"})
 	}
 	changesJSON, _ := json.Marshal(changes)
-	alertID := fmt.Sprintf("oalert_%d_%04d", nowMs, rand.Intn(10000))
+	alertID := fmt.Sprintf("oalert_%d_%04d", nowMs, mrand.Intn(10000))
 	editor := editedBy
 	if editor == "" {
 		editor = "system"

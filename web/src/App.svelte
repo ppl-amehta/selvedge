@@ -1,19 +1,23 @@
 <script>
   import { onMount } from 'svelte';
-  import { api, getActiveUserEmail, setActiveUserEmail } from './api.js';
+  import { api } from './api.js';
   import SampleDevelopmentView from './views/SampleDevelopmentView.svelte';
   import OrderTakingView from './views/OrderTakingView.svelte';
   import InwardView from './views/InwardView.svelte';
   import PlanningView from './views/PlanningView.svelte';
   import DailyPlanView from './views/DailyPlanView.svelte';
   import CuttingView from './views/CuttingView.svelte';
+  import RolesView from './views/RolesView.svelte';
   import GraphInspectorModal from './components/GraphInspectorModal.svelte';
 
-  let activeStation = $state('samples'); // 'samples' | 'orders' | 'inward' | 'planning' | 'daily_plan' | 'cutting'
+  let activeStation = $state('samples'); // 'samples' | 'orders' | 'inward' | 'planning' | 'daily_plan' | 'cutting' | 'roles'
   let masters = $state({});
-  let rolesList = $state(/** @type {any[]} */ ([]));
-  let activeUserEmail = $state(getActiveUserEmail());
+  let authChecked = $state(false);
   let currentRole = $state(/** @type {any} */ (null));
+  let loginEmail = $state('');
+  let loginPassword = $state('');
+  let loginError = $state('');
+  let isLoggingIn = $state(false);
   let pendingAlerts = $state(/** @type {any[]} */ ([]));
   let inspectOrderNo = $state('');
   let highlightedFields = $state(/** @type {string[]} */ ([]));
@@ -79,23 +83,57 @@
       healthInfo = health;
       isOnline = health.status === 'healthy' || health.status === 'ok';
 
-      const [data, roles] = await Promise.all([
-        api.getMasters(),
-        api.getRoles().catch(() => [])
-      ]);
-      masters = data;
-      rolesList = roles || [];
-      await syncRoleAndAlerts();
+      const me = await api.getMe().catch(() => null);
+      currentRole = me;
+      authChecked = true;
+
+      if (me) {
+        const [data, alerts] = await Promise.all([
+          api.getMasters(),
+          api.getOrderAlerts().catch(() => []),
+        ]);
+        masters = data;
+        pendingAlerts = alerts || [];
+      }
     } catch (err) {
       console.error('System boot error:', err);
+      authChecked = true;
     }
   });
+
+  async function handleLogin(e) {
+    e.preventDefault();
+    loginError = '';
+    isLoggingIn = true;
+    try {
+      const res = await api.login(loginEmail, loginPassword);
+      currentRole = res.user;
+      loginPassword = '';
+      const [data, alerts] = await Promise.all([
+        api.getMasters(),
+        api.getOrderAlerts().catch(() => []),
+      ]);
+      masters = data;
+      pendingAlerts = alerts || [];
+    } catch (err) {
+      loginError = err.message || 'Sign in failed';
+    } finally {
+      isLoggingIn = false;
+    }
+  }
+
+  async function handleLogout() {
+    await api.logout().catch(() => {});
+    currentRole = null;
+    pendingAlerts = [];
+    activeStation = 'samples';
+  }
 
   async function syncRoleAndAlerts() {
     try {
       const [role, alerts] = await Promise.all([
-        api.getMyRole(activeUserEmail).catch(() => null),
-        api.getOrderAlerts(activeUserEmail).catch(() => []),
+        api.getMe().catch(() => null),
+        api.getOrderAlerts().catch(() => []),
       ]);
       currentRole = role;
       pendingAlerts = alerts || [];
@@ -104,15 +142,9 @@
     }
   }
 
-  async function handleUserSwitch(email) {
-    activeUserEmail = email;
-    setActiveUserEmail(email);
-    await syncRoleAndAlerts();
-  }
-
   async function acknowledgeAlert(alert, openOrder = false) {
     try {
-      await api.acknowledgeOrderAlert(alert.id, activeUserEmail);
+      await api.acknowledgeOrderAlert(alert.id);
       if (openOrder) {
         inspectOrderNo = alert.orderNo;
         highlightedFields = (alert.changes || []).map(c => c.field);
@@ -177,21 +209,23 @@
     >
       <span>Station 4: Floor Cutting</span>
     </button>
+    {#if currentRole?.isAdmin}
+      <button
+        class="station-btn"
+        class:active={activeStation === 'roles'}
+        onclick={() => activeStation = 'roles'}
+      >
+        <span>🔐 Roles & Rights</span>
+      </button>
+    {/if}
   </nav>
 
   <div style="display:flex;align-items:center;gap:12px;">
-    {#if rolesList.length > 0}
-      <select
-        class="select-control"
-        style="padding:5px 8px;font-size:12px;max-width:210px;"
-        value={activeUserEmail}
-        onchange={(e) => handleUserSwitch(e.currentTarget.value)}
-        title="Active User / Role"
-      >
-        {#each rolesList as r}
-          <option value={r.email}>{r.email.split('@')[0]} ({r.roleName})</option>
-        {/each}
-      </select>
+    {#if currentRole}
+      <div style="display:flex;align-items:center;gap:8px;padding:4px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(255,255,255,0.04);font-size:12px;">
+        <span><strong>{currentRole.email.split('@')[0]}</strong> · {currentRole.roleName}</span>
+        <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px;font-size:11px;" onclick={handleLogout}>Sign Out</button>
+      </div>
     {/if}
     <!-- Adaptive Day / Night Labeled Switcher -->
     <button
@@ -222,6 +256,39 @@
   </div>
 </header>
 
+{#if !authChecked}
+  <main class="main-content" style="display:flex;align-items:center;justify-content:center;min-height:70vh;">
+    <p>Checking session...</p>
+  </main>
+{:else if !currentRole}
+  <main class="main-content" style="display:flex;align-items:center;justify-content:center;min-height:75vh;padding:24px;">
+    <form onsubmit={handleLogin} style="width:100%;max-width:420px;background:var(--surface-1,#0f172a);border:1px solid var(--border);border-radius:14px;padding:28px;box-shadow:0 20px 50px rgba(0,0,0,0.4);">
+      <div style="margin-bottom:18px;">
+        <div style="font-size:11px;font-weight:800;color:#60a5fa;text-transform:uppercase;letter-spacing:0.06em;">FPCC Selvedge Access Control</div>
+        <h2 style="margin:4px 0 4px;">Sign In</h2>
+        <p style="margin:0;font-size:12px;opacity:0.75;">Authenticate with your company email and password. Permissions are enforced server-side.</p>
+      </div>
+      {#if loginError}
+        <div style="margin-bottom:12px;padding:10px;border-radius:8px;background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.4);color:#fca5a5;font-size:12px;">
+          {loginError}
+        </div>
+      {/if}
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <label for="login-email" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Company Email</label>
+          <input id="login-email" type="email" class="input-control" style="width:100%;box-sizing:border-box;" placeholder="e.g. rimpy@firstpromotional.com" bind:value={loginEmail} required />
+        </div>
+        <div>
+          <label for="login-password" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Password</label>
+          <input id="login-password" type="password" class="input-control" style="width:100%;box-sizing:border-box;" placeholder="Enter password" bind:value={loginPassword} required />
+        </div>
+        <button type="submit" class="btn btn-primary" disabled={isLoggingIn} style="margin-top:4px;">
+          {isLoggingIn ? 'Signing in...' : 'Sign In'}
+        </button>
+      </div>
+    </form>
+  </main>
+{:else}
 <main class="main-content" inert={pendingAlerts.length > 0}>
   {#if activeStation === 'samples'}
     <SampleDevelopmentView {masters} {currentRole} />
@@ -235,8 +302,11 @@
     <DailyPlanView />
   {:else if activeStation === 'cutting'}
     <CuttingView {masters} />
+  {:else if activeStation === 'roles' && currentRole?.isAdmin}
+    <RolesView {currentRole} />
   {/if}
 </main>
+{/if}
 
 {#if pendingAlerts.length > 0}
   {@const alert = pendingAlerts[0]}

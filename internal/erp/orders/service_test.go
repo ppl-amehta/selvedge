@@ -35,6 +35,7 @@ func setupTestDB(t *testing.T) (*db.DB, *orders.Service, *graph.Store) {
 		"../../../migrations/011_enrich_gender_sizes_and_dropdown_relationships.sql",
 		"../../../migrations/013_enrich_attributes_and_schema.sql",
 		"../../../migrations/017_roles_alerts_planning_v2_and_dropdowns.sql",
+		"../../../migrations/018_real_auth_and_roles_rbac.sql",
 	}
 
 	for _, mFile := range migrationFiles {
@@ -416,5 +417,57 @@ func TestOrderFabricCompositionAndBrandLabelGenre(t *testing.T) {
 	}
 	if fetchedItems[0]["brandings"] == nil || fetchedItems[0]["personalizations"] == nil {
 		t.Errorf("expected non-nil brandings & personalizations slices for safe CopySpecsModal cloning")
+	}
+}
+
+func TestRealAuthAndAdminRBAC(t *testing.T) {
+	database, svc, _ := setupTestDB(t)
+	defer database.Close()
+
+	tok, adminRole, err := svc.Authenticate("rimpy@firstpromotional.com", "fpcc2026")
+	if err != nil {
+		t.Fatalf("Admin login failed: %v", err)
+	}
+	if !adminRole.IsAdmin || tok == "" {
+		t.Fatalf("Expected admin role and non-empty session token")
+	}
+	resolved, err := svc.GetSessionRole(tok)
+	if err != nil || resolved.Email != "rimpy@firstpromotional.com" {
+		t.Fatalf("Session resolution failed: %v", err)
+	}
+
+	// Non-admin must be blocked from mutating roles
+	kanwal, err := svc.GetRole("kanwal@firstpromotional.com")
+	if err != nil {
+		t.Fatalf("GetRole kanwal failed: %v", err)
+	}
+	if _, err := svc.UpsertUserRole(kanwal, orders.UserRolePayload{
+		Email:    "attacker@firstpromotional.com",
+		RoleName: "Admin",
+		IsAdmin:  true,
+		IsActive: true,
+	}); err == nil {
+		t.Fatalf("Expected non-admin UpsertUserRole to fail")
+	}
+
+	// Admin creates a new user with custom password
+	created, err := svc.UpsertUserRole(adminRole, orders.UserRolePayload{
+		Email:               "qa2@firstpromotional.com",
+		RoleName:            "QA Inspector",
+		OrderView:           "no price and client info",
+		CanOrderEntry:       false,
+		CanOrderEdit:        false,
+		ReceivesEditMessage: true,
+		IsActive:            true,
+		Password:            "StrongPass99!",
+	})
+	if err != nil || created.OrderView != "no price and client info" {
+		t.Fatalf("Admin UpsertUserRole failed: %v", err)
+	}
+	if _, _, err := svc.Authenticate("qa2@firstpromotional.com", "wrong"); err == nil {
+		t.Fatalf("Expected wrong password to be rejected")
+	}
+	if _, _, err := svc.Authenticate("qa2@firstpromotional.com", "StrongPass99!"); err != nil {
+		t.Fatalf("Expected new user login with custom password to succeed: %v", err)
 	}
 }
