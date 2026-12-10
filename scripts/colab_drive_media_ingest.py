@@ -186,6 +186,8 @@ def main():
     ap.add_argument('--r2-secret-key', default=os.getenv('R2_SECRET_ACCESS_KEY', ''))
     ap.add_argument('--r2-bucket', default=os.getenv('R2_BUCKET_NAME', 'selvedge-media'))
     ap.add_argument('--public-base-url', default=os.getenv('R2_PUBLIC_BASE_URL', ''))
+    ap.add_argument('--r2-max-bytes', type=int, default=int(os.getenv('R2_MAX_STORAGE_BYTES', str(9 * 1024 * 1024 * 1024))), help='Hard storage cap in bytes (default 9 GiB under 10 GB R2 free tier)')
+    ap.add_argument('--r2-max-writes', type=int, default=int(os.getenv('R2_MAX_MONTHLY_WRITES', '850000')), help='Hard monthly Class A write cap (default 850k under 1M R2 free tier)')
     ap.add_argument('--dry-run', action='store_true', help='Skip R2 upload and emit placeholder URLs')
     args = ap.parse_args()
 
@@ -206,6 +208,8 @@ def main():
     unmatched = []
     seen_sha = set()
     linked_count = 0
+    uploaded_bytes = 0
+    write_ops = 0
     ts = int(time.time() * 1000)
 
     for dirpath, _, filenames in os.walk(root):
@@ -245,9 +249,14 @@ def main():
             url_240 = f'{base}/{key_240}'
 
             if s3 and sha not in seen_sha:
+                pair_bytes = len(webp_1200) + len(webp_240)
+                if uploaded_bytes + pair_bytes > args.r2_max_bytes or write_ops + 2 > args.r2_max_writes:
+                    raise SystemExit(f'ABORTED: R2 free-tier safety cap reached ({uploaded_bytes}B, {write_ops} writes).')
                 cache_hdr = 'public, max-age=31536000, immutable'
                 s3.put_object(Bucket=args.r2_bucket, Key=key_1200, Body=webp_1200, ContentType='image/webp', CacheControl=cache_hdr)
                 s3.put_object(Bucket=args.r2_bucket, Key=key_240, Body=webp_240, ContentType='image/webp', CacheControl=cache_hdr)
+                uploaded_bytes += pair_bytes
+                write_ops += 2
 
             if sha not in seen_sha:
                 seen_sha.add(sha)

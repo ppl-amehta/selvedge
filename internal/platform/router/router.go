@@ -774,6 +774,17 @@ func NewRouter(svc AppServices) http.Handler {
 		}
 		defer file.Close()
 
+		if mediaSvc != nil && uploadStore.Mode() == "cloudflare-r2" {
+			if qErr := mediaSvc.CheckFreeTierQuota(handler.Size); qErr != nil {
+				status := http.StatusInternalServerError
+				if errors.Is(qErr, media.ErrQuotaExceeded) {
+					status = http.StatusInsufficientStorage
+				}
+				renderError(w, status, qErr.Error())
+				return
+			}
+		}
+
 		res, err := uploadStore.Save(req.Context(), handler.Filename, handler.Header.Get("Content-Type"), file, handler.Size)
 		if err != nil {
 			status := http.StatusInternalServerError
@@ -801,8 +812,20 @@ func NewRouter(svc AppServices) http.Handler {
 				Filename    string `json:"filename"`
 				ContentType string `json:"contentType"`
 				SHA256      string `json:"sha256"`
+				SizeBytes   int64  `json:"sizeBytes"`
 			}
 			_ = json.NewDecoder(req.Body).Decode(&body)
+
+			if mediaSvc != nil && uploadStore.Mode() == "cloudflare-r2" {
+				if qErr := mediaSvc.CheckFreeTierQuota(body.SizeBytes); qErr != nil {
+					status := http.StatusInternalServerError
+					if errors.Is(qErr, media.ErrQuotaExceeded) {
+						status = http.StatusInsufficientStorage
+					}
+					renderError(w, status, qErr.Error())
+					return
+				}
+			}
 
 			presigner, ok := uploadStore.(storage.PresigningStore)
 			if !ok {
@@ -815,11 +838,16 @@ func NewRouter(svc AppServices) http.Handler {
 				return
 			}
 
-			ext := path.Ext(strings.TrimSpace(body.Filename))
-			if ext == "" {
+			ext := path.Ext(path.Base(strings.TrimSpace(body.Filename)))
+			if ext == "" || strings.Contains(ext, "/") || strings.Contains(ext, "..") {
 				ext = ".webp"
 			}
-			keyPart := strings.TrimSpace(body.SHA256)
+			keyPart := strings.Map(func(r rune) rune {
+				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+					return r
+				}
+				return -1
+			}, strings.TrimSpace(body.SHA256))
 			if keyPart == "" {
 				keyPart = fmt.Sprintf("%d", time.Now().UnixNano())
 			}
@@ -843,6 +871,19 @@ func NewRouter(svc AppServices) http.Handler {
 		})
 
 		if mediaSvc != nil {
+			r.Get("/quota", func(w http.ResponseWriter, req *http.Request) {
+				q, err := mediaSvc.QuotaStatus()
+				if err != nil {
+					renderError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{
+					"success": true,
+					"storage": uploadStore.Mode(),
+					"quota":   q,
+				})
+			})
+
 			r.Post("/register", func(w http.ResponseWriter, req *http.Request) {
 				var payload media.RegisterAssetPayload
 				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
@@ -851,7 +892,11 @@ func NewRouter(svc AppServices) http.Handler {
 				}
 				res, err := mediaSvc.RegisterAsset(payload)
 				if err != nil {
-					renderError(w, http.StatusBadRequest, err.Error())
+					status := http.StatusBadRequest
+					if errors.Is(err, media.ErrQuotaExceeded) {
+						status = http.StatusInsufficientStorage
+					}
+					renderError(w, status, err.Error())
 					return
 				}
 				renderJSON(w, http.StatusOK, res)

@@ -3,12 +3,35 @@ package media
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/ppl-amehta/selvedge/internal/graph"
 )
+
+const (
+	// DefaultMaxStorageBytes caps storage at 9 GiB (safety buffer under R2's 10 GB/mo free tier).
+	DefaultMaxStorageBytes int64 = 9 * 1024 * 1024 * 1024
+	// DefaultMaxMonthlyWrites caps writes at 850k/mo (safety buffer under R2's 1M Class A free tier).
+	DefaultMaxMonthlyWrites int64 = 850000
+)
+
+var ErrQuotaExceeded = errors.New("r2 free-tier safety quota exceeded")
+
+type QuotaInfo struct {
+	UsedBytes          int64   `json:"usedBytes"`
+	MaxBytes           int64   `json:"maxBytes"`
+	MonthlyWrites      int64   `json:"monthlyWrites"`
+	MaxMonthlyWrites   int64   `json:"maxMonthlyWrites"`
+	StorageUtilization float64 `json:"storageUtilizationPct"`
+	WritesUtilization  float64 `json:"writesUtilizationPct"`
+	FreeTierSafe       bool    `json:"freeTierSafe"`
+}
 
 type Service struct {
 	db *sql.DB
@@ -16,6 +39,79 @@ type Service struct {
 
 func NewService(db *sql.DB) *Service {
 	return &Service{db: db}
+}
+
+func quotaLimitsFromEnv() (maxBytes int64, maxWrites int64) {
+	maxBytes = DefaultMaxStorageBytes
+	if v := strings.TrimSpace(os.Getenv("R2_MAX_STORAGE_BYTES")); v != "" {
+		if parsed, err := strconv.ParseInt(v, 10, 64); err == nil && parsed > 0 {
+			maxBytes = parsed
+		}
+	}
+	maxWrites = DefaultMaxMonthlyWrites
+	if v := strings.TrimSpace(os.Getenv("R2_MAX_MONTHLY_WRITES")); v != "" {
+		if parsed, err := strconv.ParseInt(v, 10, 64); err == nil && parsed > 0 {
+			maxWrites = parsed
+		}
+	}
+	return maxBytes, maxWrites
+}
+
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// QuotaStatus reports current tracked R2 media storage and monthly write counts against free-tier ceilings.
+func (s *Service) QuotaStatus() (QuotaInfo, error) {
+	return s.quotaStatusWith(s.db)
+}
+
+func (s *Service) quotaStatusWith(rq rowQuerier) (QuotaInfo, error) {
+	maxBytes, maxWrites := quotaLimitsFromEnv()
+	now := time.Now().UTC()
+	monthStartMs := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+
+	var usedBytes, monthlyWrites int64
+	err := rq.QueryRow(`
+		SELECT
+			COALESCE(SUM(size_bytes), 0),
+			COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0)
+		FROM media_assets
+		WHERE storage_mode = 'cloudflare-r2'
+	`, monthStartMs).Scan(&usedBytes, &monthlyWrites)
+	if err != nil {
+		return QuotaInfo{}, err
+	}
+
+	return QuotaInfo{
+		UsedBytes:          usedBytes,
+		MaxBytes:           maxBytes,
+		MonthlyWrites:      monthlyWrites,
+		MaxMonthlyWrites:   maxWrites,
+		StorageUtilization: float64(usedBytes) * 100 / float64(maxBytes),
+		WritesUtilization:  float64(monthlyWrites) * 100 / float64(maxWrites),
+		FreeTierSafe:       usedBytes < maxBytes && monthlyWrites < maxWrites,
+	}, nil
+}
+
+// CheckFreeTierQuota rejects new uploads before they can cross Cloudflare R2's free-tier limits.
+func (s *Service) CheckFreeTierQuota(incomingBytes int64) error {
+	return s.checkFreeTierQuotaWith(s.db, incomingBytes)
+}
+
+func (s *Service) checkFreeTierQuotaWith(rq rowQuerier, incomingBytes int64) error {
+	if incomingBytes < 0 {
+		return fmt.Errorf("%w: invalid negative size %d", ErrQuotaExceeded, incomingBytes)
+	}
+	q, err := s.quotaStatusWith(rq)
+	if err != nil {
+		return err
+	}
+	if incomingBytes > q.MaxBytes || q.UsedBytes > q.MaxBytes-incomingBytes || q.MonthlyWrites >= q.MaxMonthlyWrites {
+		return fmt.Errorf("%w: used=%dB + incoming=%dB (limit=%dB), monthly_writes=%d (limit=%d)",
+			ErrQuotaExceeded, q.UsedBytes, incomingBytes, q.MaxBytes, q.MonthlyWrites, q.MaxMonthlyWrites)
+	}
+	return nil
 }
 
 type RegisterAssetPayload struct {
@@ -94,6 +190,9 @@ func (s *Service) RegisterAsset(p RegisterAssetPayload) (map[string]any, error) 
 	var assetID string
 	err = tx.QueryRow("SELECT id FROM media_assets WHERE sha256 = ? LIMIT 1", sha).Scan(&assetID)
 	if err == sql.ErrNoRows {
+		if qErr := s.checkFreeTierQuotaWith(tx, p.SizeBytes); qErr != nil {
+			return nil, qErr
+		}
 		assetID = "med_" + uuid.New().String()[:10]
 		driveID := sql.NullString{String: strings.TrimSpace(p.DriveFileID), Valid: strings.TrimSpace(p.DriveFileID) != ""}
 		_, err = tx.Exec(`

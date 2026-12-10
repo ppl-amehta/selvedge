@@ -2,6 +2,7 @@ package media_test
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -104,5 +105,54 @@ func TestRegisterAssetDedupeAndGallerySync(t *testing.T) {
 	}
 	if colorJSON == "[]" || colorJSON == "" {
 		t.Errorf("Expected synced color_images_json, got %s", colorJSON)
+	}
+}
+
+func TestFreeTierQuotaCircuitBreaker(t *testing.T) {
+	_, svc := setupMediaTestDB(t)
+	t.Setenv("R2_MAX_STORAGE_BYTES", "1000")
+	t.Setenv("R2_MAX_MONTHLY_WRITES", "2")
+
+	if err := svc.CheckFreeTierQuota(600); err != nil {
+		t.Fatalf("expected 600B within 1000B limit, got: %v", err)
+	}
+	if err := svc.CheckFreeTierQuota(1200); !errors.Is(err, media.ErrQuotaExceeded) {
+		t.Fatalf("expected ErrQuotaExceeded for 1200B, got: %v", err)
+	}
+
+	_, err := svc.RegisterAsset(media.RegisterAssetPayload{
+		SHA256:    "sha_quota_1",
+		URL1200:   "https://media.example.com/1200/q1.webp",
+		SizeBytes: 700,
+	})
+	if err != nil {
+		t.Fatalf("first RegisterAsset failed: %v", err)
+	}
+
+	// Second distinct asset pushes total to 1100B > 1000B -> must block
+	_, err = svc.RegisterAsset(media.RegisterAssetPayload{
+		SHA256:    "sha_quota_2",
+		URL1200:   "https://media.example.com/1200/q2.webp",
+		SizeBytes: 400,
+	})
+	if !errors.Is(err, media.ErrQuotaExceeded) {
+		t.Fatalf("expected ErrQuotaExceeded on second asset, got: %v", err)
+	}
+
+	// Dedupe reuse of existing SHA256 must still succeed without consuming quota
+	_, err = svc.RegisterAsset(media.RegisterAssetPayload{
+		SHA256:  "sha_quota_1",
+		URL1200: "https://media.example.com/1200/q1.webp",
+	})
+	if err != nil {
+		t.Fatalf("dedupe RegisterAsset should bypass quota check, got: %v", err)
+	}
+
+	q, err := svc.QuotaStatus()
+	if err != nil {
+		t.Fatalf("QuotaStatus failed: %v", err)
+	}
+	if q.UsedBytes != 700 || q.MonthlyWrites != 1 || !q.FreeTierSafe {
+		t.Fatalf("unexpected QuotaStatus: %+v", q)
 	}
 }
