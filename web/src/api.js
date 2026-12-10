@@ -1,4 +1,6 @@
 // FPCC Selvedge Unified API Client
+import { uploadMediaSmart } from './lib/mediaClient.js';
+
 const API_BASE = '/api';
 
 async function parseJsonSafe(res, fallbackMsg) {
@@ -53,14 +55,14 @@ export const api = {
     return json.data;
   },
 
-  async uploadFile(file) {
-    const formData = new FormData();
-    formData.append('file', file);
-    const res = await fetch(`${API_BASE}/upload`, {
-      method: 'POST',
-      body: formData,
-    });
-    return parseJsonSafe(res, 'File upload failed');
+  async uploadFile(file, opts = {}) {
+    return uploadMediaSmart(file, opts);
+  },
+
+  async getProductGallery(productId) {
+    const res = await fetch(`${API_BASE}/media/product/${encodeURIComponent(productId)}`);
+    const json = await res.json();
+    return json.data || [];
   },
 
   async createOrder(payload) {

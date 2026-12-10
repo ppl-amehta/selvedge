@@ -20,6 +20,7 @@ import (
 	"github.com/ppl-amehta/selvedge/internal/erp/cutting"
 	"github.com/ppl-amehta/selvedge/internal/erp/inventory"
 	"github.com/ppl-amehta/selvedge/internal/erp/masters"
+	"github.com/ppl-amehta/selvedge/internal/erp/media"
 	"github.com/ppl-amehta/selvedge/internal/erp/orders"
 	"github.com/ppl-amehta/selvedge/internal/erp/planning"
 	"github.com/ppl-amehta/selvedge/internal/erp/products"
@@ -120,6 +121,7 @@ func main() {
 	planningService := planning.NewService(database.DB, graphStore, workflowEngine)
 	cuttingService := cutting.NewService(database.DB, graphStore, workflowEngine)
 	productsService := products.NewService(database.DB, graphStore, workflowEngine)
+	mediaService := media.NewService(database.DB)
 
 	// 5. Start Background Outbox Poller (disabled on scale-to-zero serverless unless opted in;
 	// all write services already trigger inline ProcessPendingEvents after commit)
@@ -173,6 +175,7 @@ func main() {
 		Planning:    planningService,
 		Cutting:     cuttingService,
 		Products:    productsService,
+		Media:       mediaService,
 		UploadStore: uploadStore,
 		DBMode:      dbMode,
 		WebFS:       svelteFS,

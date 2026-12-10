@@ -49,8 +49,11 @@ type Store interface {
 	LocalDir() string
 }
 
-// NewFromEnv selects VercelBlobStore when BLOB_READ_WRITE_TOKEN is set, otherwise LocalStore.
+// NewFromEnv selects R2Store when R2_* credentials are set, then VercelBlobStore, otherwise LocalStore.
 func NewFromEnv(localDir string) Store {
+	if r2, ok := NewR2FromEnv(); ok {
+		return r2
+	}
 	if token := strings.TrimSpace(os.Getenv("BLOB_READ_WRITE_TOKEN")); token != "" {
 		return NewVercelBlobStore(token, "")
 	}

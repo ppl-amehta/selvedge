@@ -1,0 +1,276 @@
+package media
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/ppl-amehta/selvedge/internal/graph"
+)
+
+type Service struct {
+	db *sql.DB
+}
+
+func NewService(db *sql.DB) *Service {
+	return &Service{db: db}
+}
+
+type RegisterAssetPayload struct {
+	SHA256       string `json:"sha256"`
+	DriveFileID  string `json:"driveFileId,omitempty"`
+	DrivePath    string `json:"drivePath,omitempty"`
+	MimeType     string `json:"mimeType"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	SizeBytes    int64  `json:"sizeBytes"`
+	URLOrig      string `json:"urlOrig"`
+	URL1200      string `json:"url1200"`
+	URL240       string `json:"url240"`
+	StorageMode  string `json:"storage"`
+	ProductID    string `json:"productId,omitempty"`
+	MasterItemID string `json:"masterItemId,omitempty"`
+	Gender       string `json:"gender,omitempty"`
+	ColorName    string `json:"colorName,omitempty"`
+	Angle        string `json:"angle,omitempty"`
+	SortOrder    int    `json:"sortOrder,omitempty"`
+}
+
+type GalleryItem struct {
+	LinkID       string `json:"linkId"`
+	AssetID      string `json:"assetId"`
+	SHA256       string `json:"sha256"`
+	Gender       string `json:"gender"`
+	ColorName    string `json:"colorName"`
+	Angle        string `json:"angle"`
+	SortOrder    int    `json:"sortOrder"`
+	MimeType     string `json:"mimeType"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	URLOrig      string `json:"urlOrig"`
+	URL1200      string `json:"url1200"`
+	URL240       string `json:"url240"`
+	StorageMode  string `json:"storage"`
+}
+
+// RegisterAsset persists a deduplicated media asset and links it to a product or master item.
+func (s *Service) RegisterAsset(p RegisterAssetPayload) (map[string]any, error) {
+	sha := strings.TrimSpace(p.SHA256)
+	if sha == "" {
+		return nil, fmt.Errorf("sha256 is required")
+	}
+	urlBest := strings.TrimSpace(p.URL1200)
+	if urlBest == "" {
+		urlBest = strings.TrimSpace(p.URLOrig)
+	}
+	if urlBest == "" {
+		urlBest = strings.TrimSpace(p.URL240)
+	}
+	if urlBest == "" {
+		return nil, fmt.Errorf("at least one asset URL (urlOrig, url1200, or url240) is required")
+	}
+	mime := strings.TrimSpace(p.MimeType)
+	if mime == "" {
+		mime = "image/webp"
+	}
+	storageMode := strings.TrimSpace(p.StorageMode)
+	if storageMode == "" {
+		storageMode = "cloudflare-r2"
+	}
+	angle := strings.TrimSpace(strings.ToLower(p.Angle))
+	if angle == "" {
+		angle = "hero"
+	}
+
+	nowMs := graph.NowMs()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var assetID string
+	err = tx.QueryRow("SELECT id FROM media_assets WHERE sha256 = ? LIMIT 1", sha).Scan(&assetID)
+	if err == sql.ErrNoRows {
+		assetID = "med_" + uuid.New().String()[:10]
+		driveID := sql.NullString{String: strings.TrimSpace(p.DriveFileID), Valid: strings.TrimSpace(p.DriveFileID) != ""}
+		_, err = tx.Exec(`
+			INSERT INTO media_assets (
+				id, sha256, drive_file_id, drive_path, mime_type, width, height, size_bytes,
+				url_orig, url_1200, url_240, storage_mode, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, assetID, sha, driveID, p.DrivePath, mime, p.Width, p.Height, p.SizeBytes,
+			p.URLOrig, urlBest, p.URL240, storageMode, nowMs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to insert media_assets: %w", err)
+		}
+	} else if err != nil {
+		return nil, fmt.Errorf("failed to query media_assets: %w", err)
+	}
+
+	var linkID string
+	if p.ProductID != "" || p.MasterItemID != "" {
+		linkID = "pml_" + uuid.New().String()[:10]
+		_, err = tx.Exec(`
+			INSERT INTO product_media_links (
+				id, media_asset_id, product_id, master_item_id, gender, color_name, angle, sort_order, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, linkID, assetID, strings.TrimSpace(p.ProductID), strings.TrimSpace(p.MasterItemID),
+			strings.TrimSpace(p.Gender), strings.TrimSpace(p.ColorName), angle, p.SortOrder, nowMs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to link media asset: %w", err)
+		}
+
+		// Mirror into master_product_genders JSON for backward compatibility with existing UI screens
+		if strings.TrimSpace(p.ProductID) != "" {
+			if err := s.syncProductGenderJSON(tx, strings.TrimSpace(p.ProductID), strings.TrimSpace(p.Gender), strings.TrimSpace(p.ColorName), urlBest); err != nil {
+				return nil, err
+			}
+		}
+
+		// Mirror thumb_url into master_items.meta_json when linked to a Non-Apparel or master item
+		if strings.TrimSpace(p.MasterItemID) != "" {
+			thumb := strings.TrimSpace(p.URL240)
+			if thumb == "" {
+				thumb = urlBest
+			}
+			var rawMeta string
+			if err := tx.QueryRow("SELECT coalesce(meta_json, '{}') FROM master_items WHERE id = ?", strings.TrimSpace(p.MasterItemID)).Scan(&rawMeta); err == nil {
+				meta := make(map[string]any)
+				_ = json.Unmarshal([]byte(rawMeta), &meta)
+				if meta == nil {
+					meta = make(map[string]any)
+				}
+				if _, exists := meta["thumb_url"]; !exists || meta["thumb_url"] == "" {
+					meta["thumb_url"] = thumb
+				}
+				if b, mErr := json.Marshal(meta); mErr == nil {
+					_, _ = tx.Exec("UPDATE master_items SET meta_json = ? WHERE id = ?", string(b), strings.TrimSpace(p.MasterItemID))
+				}
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"success": true,
+		"assetId": assetID,
+		"linkId":  linkID,
+		"sha256":  sha,
+		"url1200": urlBest,
+		"url240":  p.URL240,
+		"storage": storageMode,
+	}, nil
+}
+
+func (s *Service) syncProductGenderJSON(tx *sql.Tx, productID, gender, colorName, imageURL string) error {
+	if gender == "" {
+		gender = "Unisex"
+	}
+	var gID, prodImgsRaw, colorImgsRaw string
+	err := tx.QueryRow(`
+		SELECT id, coalesce(product_images_json, '[]'), coalesce(color_images_json, '[]')
+		FROM master_product_genders
+		WHERE product_id = ? AND lower(gender) = lower(?)
+		LIMIT 1
+	`, productID, gender).Scan(&gID, &prodImgsRaw, &colorImgsRaw)
+	if err == sql.ErrNoRows {
+		// Fall back to first gender row for the product if exact gender not matched
+		err = tx.QueryRow(`
+			SELECT id, coalesce(product_images_json, '[]'), coalesce(color_images_json, '[]')
+			FROM master_product_genders
+			WHERE product_id = ?
+			ORDER BY sequence ASC LIMIT 1
+		`, productID).Scan(&gID, &prodImgsRaw, &colorImgsRaw)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+
+	if colorName == "" {
+		var imgs []string
+		_ = json.Unmarshal([]byte(prodImgsRaw), &imgs)
+		for _, existing := range imgs {
+			if existing == imageURL {
+				return nil
+			}
+		}
+		imgs = append(imgs, imageURL)
+		b, _ := json.Marshal(imgs)
+		_, err = tx.Exec("UPDATE master_product_genders SET product_images_json = ? WHERE id = ?", string(b), gID)
+		return err
+	}
+
+	var colorEntries []map[string]any
+	_ = json.Unmarshal([]byte(colorImgsRaw), &colorEntries)
+	found := false
+	for _, entry := range colorEntries {
+		cn, _ := entry["colorName"].(string)
+		if strings.EqualFold(strings.TrimSpace(cn), colorName) {
+			found = true
+			rawList, _ := entry["images"].([]any)
+			var urls []string
+			for _, u := range rawList {
+				if us, ok := u.(string); ok {
+					if us == imageURL {
+						return nil
+					}
+					urls = append(urls, us)
+				}
+			}
+			urls = append(urls, imageURL)
+			entry["images"] = urls
+			break
+		}
+	}
+	if !found {
+		colorEntries = append(colorEntries, map[string]any{
+			"colorName": colorName,
+			"images":    []string{imageURL},
+		})
+	}
+	b, _ := json.Marshal(colorEntries)
+	_, err = tx.Exec("UPDATE master_product_genders SET color_images_json = ? WHERE id = ?", string(b), gID)
+	return err
+}
+
+// ListProductGallery returns all ordered media assets linked to a product or master item.
+func (s *Service) ListProductGallery(idOrMasterID string) ([]GalleryItem, error) {
+	clean := strings.TrimSpace(idOrMasterID)
+	if clean == "" {
+		return []GalleryItem{}, nil
+	}
+	rows, err := s.db.Query(`
+		SELECT
+			l.id, a.id, a.sha256, l.gender, l.color_name, l.angle, l.sort_order,
+			a.mime_type, a.width, a.height, a.url_orig, a.url_1200, a.url_240, a.storage_mode
+		FROM product_media_links l
+		JOIN media_assets a ON a.id = l.media_asset_id
+		WHERE l.product_id = ? OR l.master_item_id = ?
+		ORDER BY l.gender ASC, l.color_name ASC, l.sort_order ASC, l.created_at ASC
+	`, clean, clean)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]GalleryItem, 0)
+	for rows.Next() {
+		var g GalleryItem
+		if err := rows.Scan(
+			&g.LinkID, &g.AssetID, &g.SHA256, &g.Gender, &g.ColorName, &g.Angle, &g.SortOrder,
+			&g.MimeType, &g.Width, &g.Height, &g.URLOrig, &g.URL1200, &g.URL240, &g.StorageMode,
+		); err == nil {
+			out = append(out, g)
+		}
+	}
+	return out, rows.Err()
+}

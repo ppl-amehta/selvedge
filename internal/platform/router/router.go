@@ -21,6 +21,7 @@ import (
 	"github.com/ppl-amehta/selvedge/internal/erp/cutting"
 	"github.com/ppl-amehta/selvedge/internal/erp/inventory"
 	"github.com/ppl-amehta/selvedge/internal/erp/masters"
+	"github.com/ppl-amehta/selvedge/internal/erp/media"
 	"github.com/ppl-amehta/selvedge/internal/erp/orders"
 	"github.com/ppl-amehta/selvedge/internal/erp/planning"
 	"github.com/ppl-amehta/selvedge/internal/erp/products"
@@ -39,6 +40,7 @@ type AppServices struct {
 	Planning    *planning.Service
 	Cutting     *cutting.Service
 	Products    *products.Service
+	Media       *media.Service
 	UploadStore storage.Store
 	DBMode      string
 	WebFS       fs.FS
@@ -51,6 +53,10 @@ func NewRouter(svc AppServices) http.Handler {
 	uploadStore := svc.UploadStore
 	if uploadStore == nil {
 		uploadStore = storage.NewFromEnv("./data/uploads")
+	}
+	mediaSvc := svc.Media
+	if mediaSvc == nil && svc.DB != nil {
+		mediaSvc = media.NewService(svc.DB)
 	}
 	dbMode := svc.DBMode
 	if dbMode == "" {
@@ -786,6 +792,81 @@ func NewRouter(svc AppServices) http.Handler {
 			"contentType": res.ContentType,
 			"storage":     res.StorageMode,
 		})
+	})
+
+	// 7b. Frontier Media Pipeline (Presigned Direct-to-R2 Uploads, Asset Dedupe & Product Galleries)
+	r.Route("/api/media", func(r chi.Router) {
+		r.Post("/presign", func(w http.ResponseWriter, req *http.Request) {
+			var body struct {
+				Filename    string `json:"filename"`
+				ContentType string `json:"contentType"`
+				SHA256      string `json:"sha256"`
+			}
+			_ = json.NewDecoder(req.Body).Decode(&body)
+
+			presigner, ok := uploadStore.(storage.PresigningStore)
+			if !ok {
+				renderJSON(w, http.StatusOK, map[string]any{
+					"success":        true,
+					"direct":         false,
+					"uploadEndpoint": "/api/upload",
+					"storage":        uploadStore.Mode(),
+				})
+				return
+			}
+
+			ext := path.Ext(strings.TrimSpace(body.Filename))
+			if ext == "" {
+				ext = ".webp"
+			}
+			keyPart := strings.TrimSpace(body.SHA256)
+			if keyPart == "" {
+				keyPart = fmt.Sprintf("%d", time.Now().UnixNano())
+			}
+			objectKey := fmt.Sprintf("edge/%s%s", keyPart, ext)
+			res, err := presigner.PresignPut(req.Context(), objectKey, body.ContentType, 15*time.Minute)
+			if err != nil {
+				renderError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{
+				"success":   true,
+				"direct":    true,
+				"uploadUrl": res.UploadURL,
+				"publicUrl": res.PublicURL,
+				"objectKey": res.ObjectKey,
+				"method":    res.Method,
+				"headers":   res.Headers,
+				"expiresAt": res.ExpiresAt,
+				"storage":   res.StorageMode,
+			})
+		})
+
+		if mediaSvc != nil {
+			r.Post("/register", func(w http.ResponseWriter, req *http.Request) {
+				var payload media.RegisterAssetPayload
+				if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+					renderError(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
+					return
+				}
+				res, err := mediaSvc.RegisterAsset(payload)
+				if err != nil {
+					renderError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, res)
+			})
+
+			r.Get("/product/{id}", func(w http.ResponseWriter, req *http.Request) {
+				id := chi.URLParam(req, "id")
+				items, err := mediaSvc.ListProductGallery(id)
+				if err != nil {
+					renderError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": items})
+			})
+		}
 	})
 
 	// Serve Static Uploads only when using local filesystem storage
