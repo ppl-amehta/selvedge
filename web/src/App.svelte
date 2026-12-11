@@ -7,6 +7,11 @@
   import PlanningView from './views/PlanningView.svelte';
   import DailyPlanView from './views/DailyPlanView.svelte';
   import CuttingView from './views/CuttingView.svelte';
+  import BrandingView from './views/BrandingView.svelte';
+  import StitchingView from './views/StitchingView.svelte';
+  import FinishingView from './views/FinishingView.svelte';
+  import PackingView from './views/PackingView.svelte';
+  import CostingView from './views/CostingView.svelte';
   import RolesView from './views/RolesView.svelte';
   import GraphInspectorModal from './components/GraphInspectorModal.svelte';
 
@@ -207,7 +212,42 @@
       class:active={activeStation === 'cutting'}
       onclick={() => activeStation = 'cutting'}
     >
-      <span>Station 4: Floor Cutting</span>
+      <span>Cutting</span>
+    </button>
+    <button
+      class="station-btn"
+      class:active={activeStation === 'branding'}
+      onclick={() => activeStation = 'branding'}
+    >
+      <span>Branding</span>
+    </button>
+    <button
+      class="station-btn"
+      class:active={activeStation === 'stitching'}
+      onclick={() => activeStation = 'stitching'}
+    >
+      <span>Stitching</span>
+    </button>
+    <button
+      class="station-btn"
+      class:active={activeStation === 'finishing'}
+      onclick={() => activeStation = 'finishing'}
+    >
+      <span>Finishing</span>
+    </button>
+    <button
+      class="station-btn"
+      class:active={activeStation === 'packing'}
+      onclick={() => activeStation = 'packing'}
+    >
+      <span>Packing</span>
+    </button>
+    <button
+      class="station-btn"
+      class:active={activeStation === 'costing'}
+      onclick={() => activeStation = 'costing'}
+    >
+      <span>Costing</span>
     </button>
     {#if currentRole?.isAdmin}
       <button
@@ -302,6 +342,16 @@
     <DailyPlanView />
   {:else if activeStation === 'cutting'}
     <CuttingView {masters} />
+  {:else if activeStation === 'branding'}
+    <BrandingView {masters} {currentRole} />
+  {:else if activeStation === 'stitching'}
+    <StitchingView {masters} {currentRole} />
+  {:else if activeStation === 'finishing'}
+    <FinishingView {masters} {currentRole} />
+  {:else if activeStation === 'packing'}
+    <PackingView {currentRole} />
+  {:else if activeStation === 'costing'}
+    <CostingView {masters} />
   {:else if activeStation === 'roles' && currentRole?.isAdmin}
     <RolesView {currentRole} />
   {/if}

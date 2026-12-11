@@ -228,6 +228,115 @@ export const api = {
     return parseJsonSafe(res, 'Failed to delete daily plan event');
   },
 
+  // Floor Operations: Cutting Marker/Entries, Branding, Stitching, Finishing, Packing & Costing
+  async listCuttingEntries(orderNo = '') {
+    const url = orderNo ? `${API_BASE}/floor/cutting-entries?orderNo=${encodeURIComponent(orderNo)}` : `${API_BASE}/floor/cutting-entries`;
+    const res = await fetch(url, { credentials: 'include' });
+    const json = await res.json();
+    return json.data || [];
+  },
+
+  async addCuttingEntry(entry) {
+    const res = await fetch(`${API_BASE}/floor/cutting-entries`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+    });
+    return parseJsonSafe(res, 'Failed to save cutting entry');
+  },
+
+  async listBrandingChallans(orderNo = '') {
+    const url = orderNo ? `${API_BASE}/floor/branding?orderNo=${encodeURIComponent(orderNo)}` : `${API_BASE}/floor/branding`;
+    const res = await fetch(url, { credentials: 'include' });
+    return res.json();
+  },
+
+  async createBrandingChallan(payload) {
+    const res = await fetch(`${API_BASE}/floor/branding`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(res, 'Failed to create branding challan');
+  },
+
+  async receiveBrandingChallan(id, payload) {
+    const res = await fetch(`${API_BASE}/floor/branding/${encodeURIComponent(id)}/receive`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(res, 'Failed to record branding receipt');
+  },
+
+  async listStitching(orderNo = '') {
+    const url = orderNo ? `${API_BASE}/floor/stitching?orderNo=${encodeURIComponent(orderNo)}` : `${API_BASE}/floor/stitching`;
+    const res = await fetch(url, { credentials: 'include' });
+    const json = await res.json();
+    return json.data || [];
+  },
+
+  async saveStitching(payload) {
+    const res = await fetch(`${API_BASE}/floor/stitching`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(res, 'Failed to save stitching record');
+  },
+
+  async listFinishing(orderNo = '') {
+    const url = orderNo ? `${API_BASE}/floor/finishing?orderNo=${encodeURIComponent(orderNo)}` : `${API_BASE}/floor/finishing`;
+    const res = await fetch(url, { credentials: 'include' });
+    return res.json();
+  },
+
+  async addFinishing(payload) {
+    const res = await fetch(`${API_BASE}/floor/finishing`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(res, 'Failed to add finishing record');
+  },
+
+  async listPackingCartons(orderNo = '') {
+    const url = orderNo ? `${API_BASE}/floor/packing?orderNo=${encodeURIComponent(orderNo)}` : `${API_BASE}/floor/packing`;
+    const res = await fetch(url, { credentials: 'include' });
+    return res.json();
+  },
+
+  async savePackingCarton(payload) {
+    const res = await fetch(`${API_BASE}/floor/packing`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(res, 'Failed to save packing carton');
+  },
+
+  async listCostingSheets() {
+    const res = await fetch(`${API_BASE}/floor/costing`, { credentials: 'include' });
+    const json = await res.json();
+    return json.data || [];
+  },
+
+  async saveCostingSheet(payload) {
+    const res = await fetch(`${API_BASE}/floor/costing`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJsonSafe(res, 'Failed to save costing sheet');
+  },
+
   async getNextParentCode() {
     const res = await fetch(`${API_BASE}/inventory/next-parent-code`);
     const json = await res.json();

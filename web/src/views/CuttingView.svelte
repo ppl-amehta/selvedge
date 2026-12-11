@@ -9,7 +9,55 @@
   let selectedOrderId = $state('');
   let activeJob = $state(null);
   let isLoading = $state(false);
-  let activeTab = $state('lay'); // 'lay' | 'sizes' | 'bundles' | 'remnants'
+  let activeTab = $state('marker_cut'); // 'marker_cut' | 'lay' | 'sizes' | 'bundles' | 'remnants'
+  let cuttingEntries = $state([]);
+  let cutterName = $state('');
+  let markerSizeQtys = $state(/** @type {Record<string, number>} */ ({ S: 0, M: 0, L: 0, XL: 0 }));
+  let markerWeightKg = $state(0);
+  let cutEntryDate = $state(new Date().toISOString().split('T')[0]);
+  let cutEntrySize = $state('');
+  let cutEntryQty = $state(0);
+  let cutEntryComment = $state('');
+
+  let markerTotalPcs = $derived(Object.values(markerSizeQtys).reduce((a, b) => a + (Number(b) || 0), 0));
+  let markerPerPcAvg = $derived(markerTotalPcs > 0 && markerWeightKg > 0 ? (Number(markerWeightKg) / markerTotalPcs).toFixed(4) : '0.0000');
+
+  async function loadCuttingEntries(ordNo) {
+    if (!ordNo) return;
+    cuttingEntries = await api.listCuttingEntries(ordNo).catch(() => []);
+  }
+
+  async function saveMarkerPalla(e) {
+    e.preventDefault();
+    if (!activeJob?.productionOrderNo) return;
+    await api.addCuttingEntry({
+      orderNo: activeJob.productionOrderNo,
+      cutterName,
+      entryKind: 'MARKER_PALLA',
+      entryDate: cutEntryDate,
+      sizeQtys: markerSizeQtys,
+      weightKg: Number(markerWeightKg) || 0,
+    });
+    if (window.showToast) window.showToast('Saved Marker Palla ratio & per-pc average', 'success');
+    await loadCuttingEntries(activeJob.productionOrderNo);
+  }
+
+  async function saveCuttingEntry(e) {
+    e.preventDefault();
+    if (!activeJob?.productionOrderNo) return;
+    await api.addCuttingEntry({
+      orderNo: activeJob.productionOrderNo,
+      cutterName,
+      entryKind: 'CUTTING',
+      entryDate: cutEntryDate,
+      size: cutEntrySize,
+      qtyCut: Number(cutEntryQty) || 0,
+      comment: cutEntryComment,
+    });
+    if (window.showToast) window.showToast('Saved Cutting entry', 'success');
+    cutEntryQty = 0; cutEntryComment = '';
+    await loadCuttingEntries(activeJob.productionOrderNo);
+  }
 
   // Lay Form State
   let rollCode = $state('');
@@ -87,6 +135,7 @@
         cutBundles: raw?.bundles || raw?.cutBundles || []
       };
       // Pre-fill ratio keys from active job sizes
+      loadCuttingEntries(activeJob.productionOrderNo);
       if (activeJob?.sizesProgress) {
         const initialRatio = {};
         activeJob.sizesProgress.forEach(s => {
@@ -256,6 +305,9 @@
 
     <!-- Navigation Tabs -->
     <div class="cutting-tabs">
+      <button class="tab-btn {activeTab === 'marker_cut' ? 'active' : ''}" onclick={() => activeTab = 'marker_cut'}>
+        ✂️ Marker Palla & Cutting Entry
+      </button>
       <button class="tab-btn {activeTab === 'lay' ? 'active' : ''}" onclick={() => activeTab = 'lay'}>
         ⚡ Record Cut Lay
       </button>
@@ -269,6 +321,80 @@
         ♻️ Remnants & Bits ({activeJob?.remnants?.length || 0})
       </button>
     </div>
+
+    <!-- TAB 0: TABLET MARKER PALLA (A) & CUTTING ENTRY (B) -->
+    {#if activeTab === 'marker_cut'}
+      <div class="lay-grid" style="margin-bottom:16px;">
+        <form class="lay-form-card" onsubmit={saveMarkerPalla}>
+          <h3>A. Marker Palla (Tablet Screen)</h3>
+          <div style="margin-bottom:10px;">
+            <span class="label">Name of Cutter</span>
+            <select class="form-control" bind:value={cutterName}>
+              <option value="">Select Cutter...</option>
+              {#each ((masters.production_vendors || []).filter(v => v.meta?.stage === 'Cutting').map(v => v.display_name)) as cv}
+                <option value={cv}>{cv}</option>
+              {/each}
+            </select>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px;">
+            {#each Object.keys(markerSizeQtys) as sz}
+              <div>
+                <span class="label">{sz}</span>
+                <input type="number" min="0" class="form-control" bind:value={markerSizeQtys[sz]} />
+              </div>
+            {/each}
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px;">
+            <div><span class="label">TOTAL PCS</span><input class="form-control" value={markerTotalPcs} readonly /></div>
+            <div><span class="label">WEIGHT (Kg)</span><input type="number" step="0.01" class="form-control" bind:value={markerWeightKg} /></div>
+            <div><span class="label">PER PC AVG</span><input class="form-control" value={markerPerPcAvg} readonly /></div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Save Marker Palla</button>
+        </form>
+
+        <form class="lay-form-card" onsubmit={saveCuttingEntry}>
+          <h3>B. Daily Cutting Entry</h3>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:10px;">
+            <div><span class="label">Date</span><input type="date" class="form-control" bind:value={cutEntryDate} required /></div>
+            <div>
+              <span class="label">Size</span>
+              <select class="form-control" bind:value={cutEntrySize} required>
+                <option value="">Size...</option>
+                {#each (activeJob?.sizesProgress || []) as sp}
+                  <option value={sp.size}>{sp.size} (Bal: {sp.balance})</option>
+                {/each}
+              </select>
+            </div>
+            <div><span class="label">Qty Cut</span><input type="number" min="1" class="form-control" bind:value={cutEntryQty} required /></div>
+          </div>
+          <div style="margin-bottom:10px;">
+            <span class="label">Cutting Comment</span>
+            <input class="form-control" placeholder="Shade variation, shrinkage, balance notes..." bind:value={cutEntryComment} />
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Record Cutting Entry</button>
+        </form>
+      </div>
+      {#if cuttingEntries.length > 0}
+        <div class="lay-form-card" style="margin-bottom:16px;overflow-x:auto;">
+          <h4 style="margin-top:0;">Recorded Marker & Cutting Entries ({cuttingEntries.length})</h4>
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead><tr style="text-align:left;border-bottom:1px solid var(--border);"><th>Kind</th><th>Date</th><th>Cutter</th><th>Details</th><th>Weight / Avg</th><th>Comment</th></tr></thead>
+            <tbody>
+              {#each cuttingEntries as ce}
+                <tr style="border-bottom:1px solid var(--border);">
+                  <td><strong>{ce.entryKind}</strong></td>
+                  <td>{ce.entryDate}</td>
+                  <td>{ce.cutterName || '-'}</td>
+                  <td>{ce.entryKind === 'MARKER_PALLA' ? `Total: ${ce.totalPcs} pcs` : `${ce.size}: ${ce.qtyCut} pcs`}</td>
+                  <td>{ce.entryKind === 'MARKER_PALLA' ? `${ce.weightKg} kg (${ce.perPcAvg}/pc)` : '-'}</td>
+                  <td>{ce.comment || '-'}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    {/if}
 
     <!-- TAB 1: RECORD CUT LAY -->
     {#if activeTab === 'lay'}

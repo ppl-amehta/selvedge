@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"github.com/ppl-amehta/selvedge/internal/erp/cutting"
+	"github.com/ppl-amehta/selvedge/internal/erp/floor"
 	"github.com/ppl-amehta/selvedge/internal/erp/inventory"
 	"github.com/ppl-amehta/selvedge/internal/erp/masters"
 	"github.com/ppl-amehta/selvedge/internal/erp/media"
@@ -57,6 +58,10 @@ func NewRouter(svc AppServices) http.Handler {
 	mediaSvc := svc.Media
 	if mediaSvc == nil && svc.DB != nil {
 		mediaSvc = media.NewService(svc.DB)
+	}
+	var floorSvc *floor.Service
+	if svc.DB != nil {
+		floorSvc = floor.NewService(svc.DB)
 	}
 	dbMode := svc.DBMode
 	if dbMode == "" {
@@ -746,6 +751,169 @@ func NewRouter(svc AppServices) http.Handler {
 			renderJSON(w, http.StatusOK, map[string]any{"success": true})
 		})
 	})
+
+	// 5b. Floor Modules: Cutting Marker/Entries, Branding Challans, Stitching, Finishing, Packing & Costing
+	if floorSvc != nil {
+		r.Route("/api/floor", func(r chi.Router) {
+			r.Get("/cutting-entries", func(w http.ResponseWriter, req *http.Request) {
+				list, err := floorSvc.ListCuttingEntries(req.URL.Query().Get("orderNo"))
+				if err != nil {
+					renderError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": list})
+			})
+			r.Post("/cutting-entries", func(w http.ResponseWriter, req *http.Request) {
+				var e floor.CuttingMarkerEntry
+				if err := json.NewDecoder(req.Body).Decode(&e); err != nil {
+					renderError(w, http.StatusBadRequest, "Invalid JSON")
+					return
+				}
+				res, err := floorSvc.AddCuttingEntry(e)
+				if err != nil {
+					renderError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
+			})
+
+			r.Get("/branding", func(w http.ResponseWriter, req *http.Request) {
+				list, err := floorSvc.ListBrandingChallans(req.URL.Query().Get("orderNo"))
+				if err != nil {
+					renderError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{
+					"success":       true,
+					"nextChallanNo": floorSvc.NextBrandingChallanNo(),
+					"data":          list,
+				})
+			})
+			r.Post("/branding", func(w http.ResponseWriter, req *http.Request) {
+				var c floor.BrandingChallan
+				if err := json.NewDecoder(req.Body).Decode(&c); err != nil {
+					renderError(w, http.StatusBadRequest, "Invalid JSON")
+					return
+				}
+				res, err := floorSvc.CreateBrandingChallan(c)
+				if err != nil {
+					renderError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
+			})
+			r.Post("/branding/{id}/receive", func(w http.ResponseWriter, req *http.Request) {
+				var qc floor.BrandingChallan
+				if err := json.NewDecoder(req.Body).Decode(&qc); err != nil {
+					renderError(w, http.StatusBadRequest, "Invalid JSON")
+					return
+				}
+				if err := floorSvc.ReceiveBrandingChallan(chi.URLParam(req, "id"), qc); err != nil {
+					renderError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true})
+			})
+
+			r.Get("/stitching", func(w http.ResponseWriter, req *http.Request) {
+				list, err := floorSvc.ListStitching(req.URL.Query().Get("orderNo"))
+				if err != nil {
+					renderError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": list})
+			})
+			r.Post("/stitching", func(w http.ResponseWriter, req *http.Request) {
+				var st floor.StitchingRecord
+				if err := json.NewDecoder(req.Body).Decode(&st); err != nil {
+					renderError(w, http.StatusBadRequest, "Invalid JSON")
+					return
+				}
+				res, err := floorSvc.SaveStitching(st)
+				if err != nil {
+					renderError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
+			})
+
+			r.Get("/finishing", func(w http.ResponseWriter, req *http.Request) {
+				orderNo := req.URL.Query().Get("orderNo")
+				list, err := floorSvc.ListFinishing(orderNo)
+				if err != nil {
+					renderError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{
+					"success":   true,
+					"ironedQty": floorSvc.IronedQtyForOrder(orderNo),
+					"data":      list,
+				})
+			})
+			r.Post("/finishing", func(w http.ResponseWriter, req *http.Request) {
+				var fn floor.FinishingRecord
+				if err := json.NewDecoder(req.Body).Decode(&fn); err != nil {
+					renderError(w, http.StatusBadRequest, "Invalid JSON")
+					return
+				}
+				res, err := floorSvc.AddFinishing(fn)
+				if err != nil {
+					renderError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
+			})
+
+			r.Get("/packing", func(w http.ResponseWriter, req *http.Request) {
+				orderNo := req.URL.Query().Get("orderNo")
+				list, err := floorSvc.ListPackingCartons(orderNo)
+				if err != nil {
+					renderError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{
+					"success":   true,
+					"ironedQty": floorSvc.IronedQtyForOrder(orderNo),
+					"data":      list,
+				})
+			})
+			r.Post("/packing", func(w http.ResponseWriter, req *http.Request) {
+				var c floor.PackingCarton
+				if err := json.NewDecoder(req.Body).Decode(&c); err != nil {
+					renderError(w, http.StatusBadRequest, "Invalid JSON")
+					return
+				}
+				res, err := floorSvc.SavePackingCarton(c)
+				if err != nil {
+					renderError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
+			})
+
+			r.Get("/costing", func(w http.ResponseWriter, req *http.Request) {
+				list, err := floorSvc.ListCostingSheets()
+				if err != nil {
+					renderError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": list})
+			})
+			r.Post("/costing", func(w http.ResponseWriter, req *http.Request) {
+				var cs floor.CostingSheet
+				if err := json.NewDecoder(req.Body).Decode(&cs); err != nil {
+					renderError(w, http.StatusBadRequest, "Invalid JSON")
+					return
+				}
+				res, err := floorSvc.SaveCostingSheet(cs)
+				if err != nil {
+					renderError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				renderJSON(w, http.StatusOK, map[string]any{"success": true, "data": res})
+			})
+		})
+	}
 
 	// 6. Floor Cutting Station Endpoints (Station 4)
 	r.Route("/api/cutting", func(r chi.Router) {
