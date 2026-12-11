@@ -1065,7 +1065,171 @@ func (s *Service) GetOrder(orderNo string) (map[string]any, error) {
 		"status":              o.Status,
 		"items":               items,
 		"shippingLocations":   shippingDests,
+		"productionPipeline":  s.ComputeProductionPipeline(o.ID, o.OrderNo, o.TotalQty, o.Status),
 	}, nil
+}
+
+type ProductionPipeline struct {
+	Booked           string `json:"booked"`           // "Done"
+	FabricStatus     string `json:"fabricStatus"`     // "inhouse" | "to be ordered"
+	AccessoryStatus  string `json:"accessoryStatus"`  // "inhouse" | "to be ordered"
+	CutStatus        string `json:"cutStatus"`        // "Done" | "WIP" | "Pending"
+	CutQty           int    `json:"cutQty"`
+	RFMrStatus       string `json:"rfmrStatus"`       // "Done" | "Pending"
+	RFMStatus        string `json:"rfmStatus"`        // "Done" | "WIP" | "Pending"
+	BrandingStatus   string `json:"brandingStatus"`   // "done" | "wip" | "pending"
+	FinishedStatus   string `json:"finishedStatus"`   // "Done" | "WIP" | "Pending"
+	FinishedQty      int    `json:"finishedQty"`
+	PackedStatus     string `json:"packedStatus"`     // "Done" | "WIP" | "Pending"
+	PackedQty        int    `json:"packedQty"`
+	DispatchedStatus string `json:"dispatchedStatus"` // "Done" | "Pending"
+	CurrentStage     string `json:"currentStage"`
+}
+
+// ComputeProductionPipeline derives live Production Sheet stages from real floor & warehouse events.
+func (s *Service) ComputeProductionPipeline(orderID, orderNo string, orderQty int, orderStatus string) ProductionPipeline {
+	p := ProductionPipeline{
+		Booked:           "Done",
+		FabricStatus:     "to be ordered",
+		AccessoryStatus:  "to be ordered",
+		CutStatus:        "Pending",
+		RFMrStatus:       "Pending",
+		RFMStatus:        "Pending",
+		BrandingStatus:   "pending",
+		FinishedStatus:   "Pending",
+		PackedStatus:     "Pending",
+		DispatchedStatus: "Pending",
+		CurrentStage:     "Booked",
+	}
+
+	// 1. Fabric & Accessory Status (from stock_ledgers, parent_inward_lots QC'd/counted, or order_bom_lines shortfall)
+	var fabIssued, accIssued int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM cutting_jobs WHERE order_id = ? OR production_order_no = ?`, orderID, orderNo).Scan(&fabIssued)
+	if fabIssued > 0 {
+		p.FabricStatus = "inhouse"
+	} else {
+		var bomFabShortfall int
+		var bomFabCount int
+		_ = s.db.QueryRow(`
+			SELECT COUNT(*), COALESCE(SUM(CASE WHEN shortfall_qty > 0 THEN 1 ELSE 0 END), 0)
+			FROM order_bom_lines WHERE order_id = ? AND lower(line_type) LIKE '%fabric%'
+		`, orderID).Scan(&bomFabCount, &bomFabShortfall)
+		if bomFabCount > 0 && bomFabShortfall == 0 {
+			p.FabricStatus = "inhouse"
+		} else {
+			var inhouseFab int
+			_ = s.db.QueryRow(`SELECT COUNT(*) FROM parent_inward_lots WHERE lower(inward_type) = 'fabric' AND status IN ('COUNTED', 'QC_PASSED')`).Scan(&inhouseFab)
+			if inhouseFab > 0 && orderStatus != "BOOKED" {
+				p.FabricStatus = "inhouse"
+			}
+		}
+	}
+
+	var bomAccCount, bomAccShortfall int
+	_ = s.db.QueryRow(`
+		SELECT COUNT(*), COALESCE(SUM(CASE WHEN shortfall_qty > 0 THEN 1 ELSE 0 END), 0)
+		FROM order_bom_lines WHERE order_id = ? AND lower(line_type) NOT LIKE '%fabric%'
+	`, orderID).Scan(&bomAccCount, &bomAccShortfall)
+	if bomAccCount > 0 && bomAccShortfall == 0 {
+		p.AccessoryStatus = "inhouse"
+	} else {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM parent_inward_lots WHERE lower(inward_type) IN ('zips','trims','label','packaging') AND status IN ('COUNTED','QC_PASSED')`).Scan(&accIssued)
+		if accIssued > 0 && (orderStatus == "PLANNED" || orderStatus == "READY_FOR_EXECUTION" || orderStatus == "IN_PRODUCTION" || orderStatus == "DISPATCHED") {
+			p.AccessoryStatus = "inhouse"
+		}
+	}
+
+	// 2. Cut Status (from cutting_jobs + cutting_marker_entries)
+	var cutJobQty, cutEntryQty int
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(total_cut_qty), 0) FROM cutting_jobs WHERE order_id = ? OR production_order_no = ?`, orderID, orderNo).Scan(&cutJobQty)
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(qty_cut), 0) FROM cutting_marker_entries WHERE order_no = ? AND entry_kind = 'CUTTING'`, orderNo).Scan(&cutEntryQty)
+	p.CutQty = cutJobQty
+	if cutEntryQty > p.CutQty {
+		p.CutQty = cutEntryQty
+	}
+	if p.CutQty > 0 {
+		if orderQty > 0 && p.CutQty >= orderQty {
+			p.CutStatus = "Done"
+		} else {
+			p.CutStatus = "WIP"
+		}
+		p.FabricStatus = "inhouse"
+		p.CurrentStage = "Cut"
+	}
+
+	// 3. RFM-r & RFM (from stitching_records)
+	var stIssued, stReceived int
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(issued_qty), 0), COALESCE(SUM(received_qty), 0) FROM stitching_records WHERE order_no = ?`, orderNo).Scan(&stIssued, &stReceived)
+	if stReceived > 0 {
+		p.RFMrStatus = "Done"
+	}
+	if stIssued > 0 {
+		if orderQty > 0 && stReceived >= orderQty {
+			p.RFMStatus = "Done"
+		} else {
+			p.RFMStatus = "WIP"
+		}
+		p.CurrentStage = "RFM"
+	}
+
+	// 4. Branding (from branding_challans)
+	var brTotal, brDone int
+	_ = s.db.QueryRow(`
+		SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'RECEIVED' THEN 1 ELSE 0 END), 0)
+		FROM branding_challans WHERE order_no = ?
+	`, orderNo).Scan(&brTotal, &brDone)
+	if brTotal > 0 {
+		if brDone == brTotal {
+			p.BrandingStatus = "done"
+		} else {
+			p.BrandingStatus = "wip"
+		}
+		p.CurrentStage = "Branding"
+	}
+
+	// 5. Finished (from finishing_records)
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(finished_qty), 0) FROM finishing_records WHERE order_no = ? AND lower(process_name) != 'packing'`, orderNo).Scan(&p.FinishedQty)
+	if p.FinishedQty > 0 {
+		if orderQty > 0 && p.FinishedQty >= orderQty {
+			p.FinishedStatus = "Done"
+		} else {
+			p.FinishedStatus = "WIP"
+		}
+		p.CurrentStage = "Finished"
+	}
+
+	// 6. Packed (from packing_cartons)
+	_ = s.db.QueryRow(`SELECT COALESCE(SUM(total_qty), 0) FROM packing_cartons WHERE order_no = ?`, orderNo).Scan(&p.PackedQty)
+	if p.PackedQty > 0 {
+		if orderQty > 0 && p.PackedQty >= orderQty {
+			p.PackedStatus = "Done"
+		} else {
+			p.PackedStatus = "WIP"
+		}
+		p.CurrentStage = "Packed"
+	}
+
+	// 7. Dispatched
+	var dispEvents int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM daily_plan_events WHERE order_no = ? AND upper(section) = 'DISPATCH'`, orderNo).Scan(&dispEvents)
+	if strings.EqualFold(orderStatus, "DISPATCHED") || dispEvents > 0 {
+		p.DispatchedStatus = "Done"
+		p.CurrentStage = "Dispatched"
+	}
+
+	return p
+}
+
+func (s *Service) MarkOrderDispatched(orderNo string) error {
+	res, err := s.db.Exec(`UPDATE orders SET status = 'DISPATCHED', updated_at = ? WHERE production_order_no = ?`, graph.NowMs(), orderNo)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("order %s not found", orderNo)
+	}
+	return nil
 }
 
 // ListOrders returns recent orders with summary totals
@@ -1111,6 +1275,7 @@ func (s *Service) ListOrders(limit, offset int) ([]map[string]any, error) {
 			"target_etd":          etd.String,
 			"created_at":          createdAt,
 			"updated_at":          updatedAt,
+			"productionPipeline":  s.ComputeProductionPipeline(id, ordNo, qty, status),
 		})
 	}
 	return list, nil

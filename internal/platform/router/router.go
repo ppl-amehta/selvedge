@@ -285,6 +285,15 @@ func NewRouter(svc AppServices) http.Handler {
 			renderJSON(w, http.StatusOK, map[string]any{"success": true})
 		})
 
+		r.Post("/{orderNo}/dispatch", func(w http.ResponseWriter, req *http.Request) {
+			orderNo := chi.URLParam(req, "orderNo")
+			if err := svc.Orders.MarkOrderDispatched(orderNo); err != nil {
+				renderError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			renderJSON(w, http.StatusOK, map[string]any{"success": true})
+		})
+
 		r.Put("/{orderNo}", func(w http.ResponseWriter, req *http.Request) {
 			orderNo := chi.URLParam(req, "orderNo")
 			actor, ok := resolveSessionRole(req)

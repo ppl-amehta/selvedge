@@ -97,10 +97,20 @@ export const api = {
   async updateOrder(orderNo, payload) {
     const res = await fetch(`${API_BASE}/orders/${encodeURIComponent(orderNo)}`, {
       method: 'PUT',
+      credentials: 'include',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
     });
     return parseJsonSafe(res, 'Failed to update production order');
+  },
+
+  async dispatchOrder(orderNo) {
+    const res = await fetch(`${API_BASE}/orders/${encodeURIComponent(orderNo)}/dispatch`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+    });
+    return parseJsonSafe(res, 'Failed to mark order dispatched');
   },
 
   async getOrder(orderNo) {

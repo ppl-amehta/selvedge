@@ -15,6 +15,8 @@
   // View Tab & Edit State
   let subTab = $state('form'); // 'form' | 'ledger' | 'samples_dev'
   let editingOrderNo = $state('');
+  let editingPipeline = $state(/** @type {any} */ (null));
+  let ledgerStageFilter = $state('ALL');
   let masterProductsList = $state(/** @type {any[]} */ ([]));
   let ordersLedger = $state(/** @type {any[]} */ ([]));
   let samplesLedger = $state(/** @type {any[]} */ ([]));
@@ -487,6 +489,7 @@
         return;
       }
       editingOrderNo = resolvedOrdNo;
+      editingPipeline = ord.productionPipeline || null;
       orderNo = resolvedOrdNo;
       salesOrderNo = ord.sales_order_no || ord.salesOrderNo || '';
       const rawType = ord.order_type || ord.orderType || '';
@@ -553,10 +556,24 @@
     a.click();
   }
 
+  async function markDispatched(ordNo) {
+    try {
+      await api.dispatchOrder(ordNo);
+      if (window.showToast) window.showToast(`Marked ${ordNo} as Dispatched`, 'success');
+      await loadMasterProductsAndLedgers();
+      if (editingOrderNo === ordNo) {
+        await loadOrderForEdit(ordNo);
+      }
+    } catch (err) {
+      if (window.showToast) window.showToast(err.message, 'error');
+    }
+  }
+
   let filteredOrdersLedger = $derived.by(() => {
     const q = ledgerSearch.trim().toLowerCase();
     let list = (ordersLedger || []).filter(o => {
       if (ledgerTypeFilter !== 'ALL' && (o.order_type || '') !== ledgerTypeFilter) return false;
+      if (ledgerStageFilter !== 'ALL' && (o.productionPipeline?.currentStage || 'Booked') !== ledgerStageFilter) return false;
       if (!q) return true;
       return (o.production_order_no || '').toLowerCase().includes(q)
         || (o.client_name || '').toLowerCase().includes(q)
@@ -869,11 +886,42 @@
       🧪 Samples in Dev ({samplesLedger.length})
     </button>
     {#if editingOrderNo}
-      <button type="button" class="btn btn-secondary btn-sm" onclick={() => { editingOrderNo = ''; items = [createInitialProductItem()]; refreshOrderNo(); }}>
+      <button type="button" class="btn btn-secondary btn-sm" onclick={() => { editingOrderNo = ''; editingPipeline = null; items = [createInitialProductItem()]; refreshOrderNo(); }}>
         ✕ Cancel Edit
       </button>
     {/if}
   </div>
+
+  {#if subTab === 'form' && editingOrderNo && editingPipeline}
+    <div class="panel" style="padding:12px 16px;margin-bottom:14px;border:1px solid rgba(59,130,246,0.35);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+        <strong style="font-size:12px;">📊 Live Production Sheet Pipeline — Current Stage: <span style="color:#60a5fa;">{editingPipeline.currentStage}</span></strong>
+        {#if editingPipeline.dispatchedStatus !== 'Done'}
+          <button type="button" class="btn btn-primary btn-sm" onclick={() => markDispatched(editingOrderNo)}>🚚 Mark Dispatched</button>
+        {/if}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11px;">
+        {#each [
+          ['Booked', editingPipeline.booked],
+          ['Fabric', editingPipeline.fabricStatus],
+          ['Accessories', editingPipeline.accessoryStatus],
+          ['Cut', `${editingPipeline.cutStatus}${editingPipeline.cutQty ? ` (${editingPipeline.cutQty})` : ''}`],
+          ['RFM-r', editingPipeline.rfmrStatus],
+          ['RFM', editingPipeline.rfmStatus],
+          ['Branding', editingPipeline.brandingStatus],
+          ['Finished', `${editingPipeline.finishedStatus}${editingPipeline.finishedQty ? ` (${editingPipeline.finishedQty})` : ''}`],
+          ['Packed', `${editingPipeline.packedStatus}${editingPipeline.packedQty ? ` (${editingPipeline.packedQty})` : ''}`],
+          ['Dispatched', editingPipeline.dispatchedStatus]
+        ] as [lbl, st]}
+          {@const done = String(st).toLowerCase().startsWith('done') || st === 'inhouse'}
+          {@const wip = String(st).toLowerCase().startsWith('wip')}
+          <span style="padding:4px 9px;border-radius:999px;border:1px solid {done ? '#10b981' : wip ? '#f59e0b' : 'var(--border)'};background:{done ? 'rgba(16,185,129,0.16)' : wip ? 'rgba(245,158,11,0.16)' : 'rgba(255,255,255,0.03)'};">
+            <strong>{lbl}:</strong> {st}
+          </span>
+        {/each}
+      </div>
+    </div>
+  {/if}
 
   {#if subTab === 'ledger'}
     <div class="panel" style="padding:20px;">
@@ -885,6 +933,12 @@
             <option value="ALL">All Types</option>
             {#each orderTypes as ot}
               <option value={ot}>{ot}</option>
+            {/each}
+          </select>
+          <select class="select-control" bind:value={ledgerStageFilter}>
+            <option value="ALL">All Production Stages</option>
+            {#each ['Booked', 'Cut', 'RFM', 'Branding', 'Finished', 'Packed', 'Dispatched'] as stg}
+              <option value={stg}>{stg}</option>
             {/each}
           </select>
           <select class="select-control" bind:value={ledgerSortBy}>
@@ -906,12 +960,13 @@
               <th style="padding:8px;">Product</th>
               <th style="padding:8px;">Color</th>
               <th style="padding:8px;">Qty</th>
-              <th style="padding:8px;">Status</th>
+              <th style="padding:8px;">Production Pipeline (Auto-Tracked)</th>
               <th style="padding:8px;">Actions</th>
             </tr>
           </thead>
           <tbody>
             {#each filteredOrdersLedger as row}
+              {@const pp = row.productionPipeline || {}}
               <tr style="border-bottom:1px solid var(--border);">
                 <td style="padding:8px;font-family:monospace;font-weight:700;">{row.production_order_no}</td>
                 <td style="padding:8px;">{row.order_type || '-'}</td>
@@ -920,12 +975,27 @@
                 <td style="padding:8px;">{row.product_name}</td>
                 <td style="padding:8px;">{row.color_name || '-'}</td>
                 <td style="padding:8px;font-family:monospace;">{row.total_qty}</td>
-                <td style="padding:8px;">{row.status}</td>
                 <td style="padding:8px;">
+                  <div style="font-weight:700;font-size:11px;color:#60a5fa;margin-bottom:3px;">{pp.currentStage || row.status}</div>
+                  <div style="display:flex;flex-wrap:wrap;gap:3px;font-size:10px;">
+                    <span style="padding:1px 5px;border-radius:4px;background:{pp.fabricStatus === 'inhouse' ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.18)'};">Fab:{pp.fabricStatus || '-'}</span>
+                    <span style="padding:1px 5px;border-radius:4px;background:{pp.accessoryStatus === 'inhouse' ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.18)'};">Acc:{pp.accessoryStatus || '-'}</span>
+                    <span style="padding:1px 5px;border-radius:4px;background:{pp.cutStatus === 'Done' ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.06)'};">Cut:{pp.cutStatus || 'Pending'}</span>
+                    <span style="padding:1px 5px;border-radius:4px;background:{pp.rfmStatus === 'Done' ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.06)'};">RFM:{pp.rfmStatus || 'Pending'}</span>
+                    <span style="padding:1px 5px;border-radius:4px;background:{pp.brandingStatus === 'done' ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.06)'};">Brn:{pp.brandingStatus || 'pending'}</span>
+                    <span style="padding:1px 5px;border-radius:4px;background:{pp.finishedStatus === 'Done' ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.06)'};">Fin:{pp.finishedStatus || 'Pending'}</span>
+                    <span style="padding:1px 5px;border-radius:4px;background:{pp.packedStatus === 'Done' ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.06)'};">Pkg:{pp.packedStatus || 'Pending'}</span>
+                    <span style="padding:1px 5px;border-radius:4px;background:{pp.dispatchedStatus === 'Done' ? 'rgba(16,185,129,0.25)' : 'rgba(255,255,255,0.06)'};">Disp:{pp.dispatchedStatus || 'Pending'}</span>
+                  </div>
+                </td>
+                <td style="padding:8px;white-space:nowrap;">
                   {#if currentRole?.canOrderEdit !== false}
                     <button type="button" class="btn btn-secondary btn-sm" onclick={() => loadOrderForEdit(row.production_order_no)}>Edit</button>
                   {:else}
                     <span style="opacity:0.6;font-size:11px;">View Only</span>
+                  {/if}
+                  {#if pp.dispatchedStatus !== 'Done'}
+                    <button type="button" class="btn btn-primary btn-sm" onclick={() => markDispatched(row.production_order_no)}>Dispatch</button>
                   {/if}
                 </td>
               </tr>
